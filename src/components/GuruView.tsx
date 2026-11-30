@@ -10,15 +10,28 @@ import {
   SesiAbsen,
   SESI_ABSEN_CONFIG,
   ALL_SESI_ABSEN,
+  JadwalAbsenConfig,
 } from '../types';
 import { callGeminiService } from '../services/geminiService';
 import { QrAttendanceScanner } from './QrAttendanceScanner';
-import { formatMonthYear, getAvailableMonths, getDefaultSesiNow } from '../utils/dateHelper';
+import {
+  formatMonthYear,
+  formatIndonesianDate,
+  getAvailableMonths,
+  getDefaultSesiNow,
+  getActiveSesiNow,
+  getNextSessionAfter,
+  getUpcomingSessionNow,
+  getLocalTodayStr,
+  checkSessionTimeWindow,
+  getSessionSchedule,
+} from '../utils/dateHelper';
 
 interface GuruViewProps {
   currentGuru: Guru;
   santris: Santri[];
   absensis: AbsensiRecord[];
+  jadwalAbsen?: JadwalAbsenConfig;
   onSaveBatchAbsensi: (
     records: {
       santriId: number;
@@ -28,7 +41,7 @@ interface GuruViewProps {
       waktuScan?: string;
       metode?: 'QR_SCAN' | 'MANUAL';
     }[]
-  ) => void;
+  ) => { savedCount: number; skippedDuplicate: number; skippedOutOfTime: number } | void;
   pelanggarans: PelanggaranRecord[];
   onAddPelanggaran: (p: Omit<PelanggaranRecord, 'id'>) => void;
   messages: ChatMessage[];
@@ -42,6 +55,7 @@ export const GuruView: React.FC<GuruViewProps> = ({
   currentGuru,
   santris,
   absensis,
+  jadwalAbsen,
   onSaveBatchAbsensi,
   pelanggarans,
   onAddPelanggaran,
@@ -54,8 +68,25 @@ export const GuruView: React.FC<GuruViewProps> = ({
   type GuruTab = 'absen' | 'qr_scan' | 'pelanggaran' | 'chat';
   const [activeTab, setActiveTab] = useState<GuruTab>('absen');
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const [selectedSesi, setSelectedSesi] = useState<SesiAbsen>(() => getDefaultSesiNow());
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const todayStr = getLocalTodayStr(nowTick);
+  const [selectedSesi, setSelectedSesi] = useState<SesiAbsen>(() => getDefaultSesiNow(jadwalAbsen));
+
+  // Refresh clock every 10 seconds so time-window locks update automatically
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTick(new Date());
+    }, 10000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Automatically select currently active session when schedule loads from Firestore
+  useEffect(() => {
+    const active = getActiveSesiNow(jadwalAbsen, new Date());
+    if (active) {
+      setSelectedSesi(active);
+    }
+  }, [jadwalAbsen]);
 
   const handleRecordSingleAttendance = (
     santriId: number,
@@ -75,10 +106,10 @@ export const GuruView: React.FC<GuruViewProps> = ({
     ]);
   };
 
-  // Attendance state
+  // Attendance state (strictly locked to today's date — cannot backdate/future-date attendance)
   const assigned = currentGuru.assignedClasses || [];
   const [selectedClass, setSelectedClass] = useState<string>(assigned[0] || '');
-  const [absenTanggal, setAbsenTanggal] = useState<string>(todayStr);
+  const absenTanggal = todayStr;
   const [attendanceMap, setAttendanceMap] = useState<Record<number, 'H' | 'S' | 'I' | 'A'>>({});
 
   // View mode for Guru attendance: input harian vs rekap bulanan
@@ -120,32 +151,67 @@ export const GuruView: React.FC<GuruViewProps> = ({
   // Sync attendance radio buttons when class or date changes
   const classSantris = santris.filter((s) => s.kelas === selectedClass || s.kelasKedua === selectedClass);
 
-  useEffect(() => {
-    const map: Record<number, 'H' | 'S' | 'I' | 'A'> = {};
+  // Map existing attendance records for current class/date/session (locked once attended)
+  const existingRecordBySantriId = React.useMemo(() => {
+    const map: Record<number, AbsensiRecord> = {};
     classSantris.forEach((s) => {
-      const existing = absensis.find(
+      const found = absensis.find(
         (a) =>
           a.santriId === s.id &&
           a.tanggal === absenTanggal &&
           (a.sesi || 'madrasah') === selectedSesi
       );
+      if (found) map[s.id] = found;
+    });
+    return map;
+  }, [classSantris, absensis, absenTanggal, selectedSesi]);
+
+  const activeSesiNow = getActiveSesiNow(jadwalAbsen, nowTick);
+  const upcomingSesiInfo = getUpcomingSessionNow(jadwalAbsen, nowTick);
+  const nextSessionInfo = getNextSessionAfter(selectedSesi, jadwalAbsen);
+  const timeValidation = checkSessionTimeWindow(selectedSesi, absenTanggal, jadwalAbsen, nowTick);
+  const unattendedSantris = classSantris.filter((s) => !existingRecordBySantriId[s.id]);
+  const allAlreadyAttended = classSantris.length > 0 && unattendedSantris.length === 0;
+
+  useEffect(() => {
+    const map: Record<number, 'H' | 'S' | 'I' | 'A'> = {};
+    classSantris.forEach((s) => {
+      const existing = existingRecordBySantriId[s.id];
       map[s.id] = existing ? existing.status : 'H';
     });
     setAttendanceMap(map);
   }, [selectedClass, absenTanggal, selectedSesi, santris, absensis]);
 
   const handleStatusChange = (santriId: number, status: 'H' | 'S' | 'I' | 'A') => {
+    if (!timeValidation.allowed) {
+      onShowToast(`🚫 ${timeValidation.message}`, 'error');
+      return;
+    }
+    if (existingRecordBySantriId[santriId]) {
+      onShowToast('Santri ini sudah absen untuk sesi ini dan tidak bisa diubah lagi.', 'warning');
+      return;
+    }
     setAttendanceMap((prev) => ({ ...prev, [santriId]: status }));
   };
 
   const handleSetAllAttendance = (status: 'H' | 'S' | 'I' | 'A') => {
-    const map: Record<number, 'H' | 'S' | 'I' | 'A'> = {};
-    classSantris.forEach((s) => {
-      map[s.id] = status;
+    if (!timeValidation.allowed) {
+      onShowToast(`🚫 ${timeValidation.message}`, 'error');
+      return;
+    }
+    if (unattendedSantris.length === 0) {
+      onShowToast('Seluruh santri di kelas ini sudah absen dan terkunci.', 'warning');
+      return;
+    }
+    setAttendanceMap((prev) => {
+      const next = { ...prev };
+      unattendedSantris.forEach((s) => {
+        next[s.id] = status;
+      });
+      return next;
     });
-    setAttendanceMap(map);
     onShowToast(
-      `Seluruh santri di kelas ${selectedClass} di-set ${status} untuk [${SESI_ABSEN_CONFIG[selectedSesi].nama}]`,
+      `${unattendedSantris.length} santri yang belum absen di kelas ${selectedClass} di-set ${status} untuk [${SESI_ABSEN_CONFIG[selectedSesi].nama}]`,
       'info'
     );
   };
@@ -160,17 +226,38 @@ export const GuruView: React.FC<GuruViewProps> = ({
       return;
     }
 
-    const records = classSantris.map((s) => ({
+    const liveCheck = checkSessionTimeWindow(selectedSesi, absenTanggal, jadwalAbsen, new Date());
+    if (!liveCheck.allowed) {
+      onShowToast(`🚫 Presensi Ditolak! ${liveCheck.message}`, 'error');
+      return;
+    }
+
+    if (unattendedSantris.length === 0) {
+      onShowToast(
+        `Seluruh santri kelas ${selectedClass} sudah melakukan absen untuk [${SESI_ABSEN_CONFIG[selectedSesi].nama}] dan tidak bisa absen lagi.`,
+        'warning'
+      );
+      return;
+    }
+
+    const nowTimeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const records = unattendedSantris.map((s) => ({
       santriId: s.id,
       tanggal: absenTanggal,
       sesi: selectedSesi,
       status: attendanceMap[s.id] || 'H',
+      waktuScan: nowTimeStr,
       metode: 'MANUAL' as const,
     }));
 
-    onSaveBatchAbsensi(records);
+    const result = onSaveBatchAbsensi(records);
+    if (result && result.savedCount === 0) {
+      onShowToast('Tidak ada presensi baru yang tersimpan (sudah absen atau di luar jadwal).', 'warning');
+      return;
+    }
+
     onShowToast(
-      `Presensi kelas ${selectedClass} [${SESI_ABSEN_CONFIG[selectedSesi].nama}] tanggal ${absenTanggal} berhasil disimpan & disinkronkan!`,
+      `Presensi ${records.length} santri kelas ${selectedClass} [${SESI_ABSEN_CONFIG[selectedSesi].nama}] berhasil disimpan & dikunci!`,
       'success'
     );
   };
@@ -422,23 +509,34 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
               {absenViewMode === 'harian' ? (
                 <>
                   {/* Pilihan 3 Sesi Absen */}
-                  <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-2.5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-100 pb-2">
+                  <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
                       <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                         <i className="fa-solid fa-clock-rotate-left text-blue-600"></i>
                         <span>Pilih Sesi Presensi Harian:</span>
                       </span>
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        Sesi Aktif:{' '}
-                        <strong className="text-blue-900 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
-                          {SESI_ABSEN_CONFIG[selectedSesi].labelLengkap}
-                        </strong>
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-500">
+                        <span className="bg-slate-100 text-slate-700 font-mono font-bold px-2 py-0.5 rounded-md border border-slate-200">
+                          <i className="fa-regular fa-clock mr-1 text-blue-600"></i>
+                          {timeValidation.currentTimeStr} WIB
+                        </span>
+                        <span
+                          className={`font-bold px-2 py-0.5 rounded-md border ${
+                            timeValidation.allowed
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200'
+                          }`}
+                        >
+                          {timeValidation.allowed ? '● Waktu Absen Dibuka' : '🔒 Di Luar Waktu Absen'}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                       {ALL_SESI_ABSEN.map((sesiKey) => {
                         const cfg = SESI_ABSEN_CONFIG[sesiKey];
+                        const sched = getSessionSchedule(sesiKey, jadwalAbsen);
+                        const sesiCheck = checkSessionTimeWindow(sesiKey, absenTanggal, jadwalAbsen, nowTick);
                         const isSelected = selectedSesi === sesiKey;
                         return (
                           <button
@@ -470,19 +568,69 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
                                     isSelected ? 'text-blue-100' : 'text-slate-400'
                                   }`}
                                 >
-                                  {cfg.waktuPerkiraan}
+                                  {sched.mulai} - {sched.selesai} WIB
                                 </p>
                               </div>
                             </div>
-                            {isSelected && (
-                              <span className="bg-white/20 text-white text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase shrink-0 ml-1">
-                                Aktif
-                              </span>
-                            )}
+                            <span
+                              className={`text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase shrink-0 ml-1 ${
+                                sesiCheck.allowed
+                                  ? isSelected
+                                    ? 'bg-white/25 text-white'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                  : isSelected
+                                  ? 'bg-black/25 text-white/90'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {sesiCheck.allowed ? 'Dibuka' : 'Terkunci'}
+                            </span>
                           </button>
                         );
                       })}
                     </div>
+
+                    {!timeValidation.allowed && (
+                      <div className="bg-rose-50 border border-rose-300 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-900">
+                        <div className="flex items-start gap-2.5">
+                          <i className="fa-solid fa-lock text-rose-600 text-sm mt-0.5 shrink-0"></i>
+                          <div>
+                            <p className="font-bold text-rose-900">Presensi Terkunci — Bukan Waktu Absen</p>
+                            <p className="text-[11px] text-rose-800 mt-0.5 leading-relaxed">
+                              {timeValidation.message}{' '}
+                              {activeSesiNow
+                                ? `Sesi yang sedang dibuka saat ini: ${SESI_ABSEN_CONFIG[activeSesiNow].labelLengkap}.`
+                                : `Jadwal berikutnya: ${upcomingSesiInfo.isTomorrow ? 'Besok, ' : ''}${upcomingSesiInfo.nama} (${upcomingSesiInfo.scheduleLabel}).`}
+                            </p>
+                          </div>
+                        </div>
+                        {activeSesiNow && activeSesiNow !== selectedSesi && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSesi(activeSesiNow)}
+                            className="self-start sm:self-center shrink-0 bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
+                          >
+                            Pindah ke {SESI_ABSEN_CONFIG[activeSesiNow].nama}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {timeValidation.allowed && allAlreadyAttended && (
+                      <div className="bg-emerald-50 border border-emerald-300 rounded-xl p-3 flex items-start gap-2.5 text-xs text-emerald-900">
+                        <i className="fa-solid fa-circle-check text-emerald-600 text-sm mt-0.5 shrink-0"></i>
+                        <div>
+                          <p className="font-bold text-emerald-900">
+                            Seluruh Santri Kelas {selectedClass} Sudah Absen [{SESI_ABSEN_CONFIG[selectedSesi].nama}]
+                          </p>
+                          <p className="text-[11px] text-emerald-800 mt-0.5">
+                            Presensi sesi ini sudah terkunci dan tidak bisa diulang. Absen berikutnya baru dibuka{' '}
+                            {nextSessionInfo.isTomorrow ? 'besok pada ' : 'pada '}
+                            <strong>{nextSessionInfo.nama} ({nextSessionInfo.scheduleLabel})</strong>.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -504,14 +652,15 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
 
                       <div className="w-full sm:w-auto">
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Tanggal Presensi:
+                          Tanggal Presensi (Otomatis Hari Ini):
                         </label>
-                        <input
-                          type="date"
-                          value={absenTanggal}
-                          onChange={(e) => setAbsenTanggal(e.target.value)}
-                          className="bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none cursor-pointer w-full sm:w-auto"
-                        />
+                        <div className="bg-slate-100 border border-slate-200 rounded-xl text-xs py-2 px-3 font-bold text-slate-700 flex items-center gap-1.5 select-none">
+                          <i className="fa-solid fa-calendar-check text-blue-600"></i>
+                          <span>{formatIndonesianDate(absenTanggal)}</span>
+                          <span className="text-[10px] font-semibold bg-white border border-slate-200 text-slate-500 px-1.5 py-0.5 rounded-md ml-1">
+                            Terkunci
+                          </span>
+                        </div>
                       </div>
                     </div>
 
@@ -527,19 +676,35 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
 
                       <button
                         type="button"
+                        disabled={!timeValidation.allowed || allAlreadyAttended}
                         onClick={() => handleSetAllAttendance('H')}
-                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer"
+                        className={`px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
+                          timeValidation.allowed && !allAlreadyAttended
+                            ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 cursor-not-allowed opacity-60'
+                        }`}
                       >
                         <i className="fa-solid fa-check-double text-emerald-600 mr-1.5"></i> Semua Hadir
                       </button>
 
                       <button
                         type="button"
+                        disabled={!timeValidation.allowed || allAlreadyAttended}
                         onClick={handleSaveAbsensi}
-                        className="bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow transition flex items-center justify-center space-x-1.5 cursor-pointer"
+                        className={`px-4 py-2.5 rounded-xl text-xs font-bold shadow transition flex items-center justify-center space-x-1.5 ${
+                          timeValidation.allowed && !allAlreadyAttended
+                            ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
+                            : 'bg-slate-200 text-slate-500 cursor-not-allowed shadow-none'
+                        }`}
                       >
-                        <i className="fa-solid fa-floppy-disk"></i>
-                        <span>Simpan Presensi Kelas</span>
+                        <i className={`fa-solid ${!timeValidation.allowed || allAlreadyAttended ? 'fa-lock' : 'fa-floppy-disk'}`}></i>
+                        <span>
+                          {!timeValidation.allowed
+                            ? 'Di Luar Waktu Absen'
+                            : allAlreadyAttended
+                            ? 'Semua Sudah Absen (Terkunci)'
+                            : `Simpan Presensi (${unattendedSantris.length})`}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -566,56 +731,95 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
                           </tr>
                         ) : (
                           classSantris.map((s) => {
-                            const cur = attendanceMap[s.id] || 'H';
+                            const existingRec = existingRecordBySantriId[s.id];
+                            const isRowLocked = Boolean(existingRec) || !timeValidation.allowed;
+                            const cur = existingRec ? existingRec.status : attendanceMap[s.id] || 'H';
                             return (
-                              <tr key={s.id} className="hover:bg-slate-50 transition">
+                              <tr
+                                key={s.id}
+                                className={`transition ${
+                                  existingRec ? 'bg-emerald-50/40' : 'hover:bg-slate-50'
+                                }`}
+                              >
                                 <td className="p-3.5 font-mono text-slate-700 font-semibold">{s.nis}</td>
-                                <td className="p-3.5 font-bold text-slate-800">{s.nama}</td>
+                                <td className="p-3.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-bold text-slate-800">{s.nama}</span>
+                                    {existingRec && (
+                                      <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                        <i className="fa-solid fa-lock text-[9px]"></i>
+                                        <span>
+                                          Sudah Absen{existingRec.waktuScan ? ` (${existingRec.waktuScan})` : ''}
+                                        </span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
                                 <td className="p-3.5 text-center">
-                                  <label className="cursor-pointer inline-flex items-center justify-center p-1">
+                                  <label
+                                    className={`inline-flex items-center justify-center p-1 ${
+                                      isRowLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                                    }`}
+                                  >
                                     <input
                                       type="radio"
                                       name={`absen_${s.id}`}
                                       value="H"
                                       checked={cur === 'H'}
+                                      disabled={isRowLocked}
                                       onChange={() => handleStatusChange(s.id, 'H')}
-                                      className="w-4 h-4 text-emerald-600 accent-emerald-600 cursor-pointer"
+                                      className="w-4 h-4 text-emerald-600 accent-emerald-600 disabled:cursor-not-allowed"
                                     />
                                   </label>
                                 </td>
                                 <td className="p-3.5 text-center">
-                                  <label className="cursor-pointer inline-flex items-center justify-center p-1">
+                                  <label
+                                    className={`inline-flex items-center justify-center p-1 ${
+                                      isRowLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                                    }`}
+                                  >
                                     <input
                                       type="radio"
                                       name={`absen_${s.id}`}
                                       value="S"
                                       checked={cur === 'S'}
+                                      disabled={isRowLocked}
                                       onChange={() => handleStatusChange(s.id, 'S')}
-                                      className="w-4 h-4 text-amber-600 accent-amber-600 cursor-pointer"
+                                      className="w-4 h-4 text-amber-600 accent-amber-600 disabled:cursor-not-allowed"
                                     />
                                   </label>
                                 </td>
                                 <td className="p-3.5 text-center">
-                                  <label className="cursor-pointer inline-flex items-center justify-center p-1">
+                                  <label
+                                    className={`inline-flex items-center justify-center p-1 ${
+                                      isRowLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                                    }`}
+                                  >
                                     <input
                                       type="radio"
                                       name={`absen_${s.id}`}
                                       value="I"
                                       checked={cur === 'I'}
+                                      disabled={isRowLocked}
                                       onChange={() => handleStatusChange(s.id, 'I')}
-                                      className="w-4 h-4 text-blue-600 accent-blue-600 cursor-pointer"
+                                      className="w-4 h-4 text-blue-600 accent-blue-600 disabled:cursor-not-allowed"
                                     />
                                   </label>
                                 </td>
                                 <td className="p-3.5 text-center">
-                                  <label className="cursor-pointer inline-flex items-center justify-center p-1">
+                                  <label
+                                    className={`inline-flex items-center justify-center p-1 ${
+                                      isRowLocked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+                                    }`}
+                                  >
                                     <input
                                       type="radio"
                                       name={`absen_${s.id}`}
                                       value="A"
                                       checked={cur === 'A'}
+                                      disabled={isRowLocked}
                                       onChange={() => handleStatusChange(s.id, 'A')}
-                                      className="w-4 h-4 text-rose-600 accent-rose-600 cursor-pointer"
+                                      className="w-4 h-4 text-rose-600 accent-rose-600 disabled:cursor-not-allowed"
                                     />
                                   </label>
                                 </td>
@@ -832,12 +1036,13 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
         </div>
       )}
 
-      {/* TAB QR SCANNER: SCAN HANYA 1 KALI */}
+      {/* TAB QR SCANNER: SCAN HANYA 1 KALI & SESUAI JADWAL */}
       {activeTab === 'qr_scan' && (
         <QrAttendanceScanner
           currentGuru={currentGuru}
           santris={santris}
           absensis={absensis}
+          jadwalAbsen={jadwalAbsen}
           onRecordAttendance={handleRecordSingleAttendance}
           onShowToast={onShowToast}
           onClose={() => setActiveTab('absen')}

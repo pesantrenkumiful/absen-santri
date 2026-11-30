@@ -1,4 +1,13 @@
-import { LandingCMS, Santri, Guru, AbsensiRecord, PelanggaranRecord, ChatMessage, TingkatKelas } from '../types';
+import {
+  LandingCMS,
+  Santri,
+  Guru,
+  AbsensiRecord,
+  PelanggaranRecord,
+  ChatMessage,
+  TingkatKelas,
+  DEFAULT_JADWAL_ABSEN,
+} from '../types';
 
 export const FORMAL_SMP_SANTRIWAN: TingkatKelas[] = [
   '1 SMP (Santriwan)',
@@ -90,6 +99,7 @@ export const defaultLandingCMS: LandingCMS = {
   alamat: 'Jl. Raya Kalisat, Kecamatan Kalisat, Kabupaten Jember, Jawa Timur (Kode Pos 68193)',
   telpWA: '(0331) 567890 / 0812-3456-7890',
   email: 'info@miftahululum-kalisat.sch.id',
+  jadwalAbsen: { ...DEFAULT_JADWAL_ABSEN },
 };
 
 export const initialSantri: Santri[] = [

@@ -11,11 +11,13 @@
         "heroTitle": { "type": "string" },
         "heroDesc": { "type": "string" },
         "heroIconClass": { "type": "string" },
+        "heroImageUrl": { "type": "string" },
         "visi": { "type": "string" },
         "misi": { "type": "string" },
         "alamat": { "type": "string" },
         "telpWA": { "type": "string" },
-        "email": { "type": "string" }
+        "email": { "type": "string" },
+        "jadwalAbsen": { "type": "object" }
       },
       "required": ["namaPesantren", "heroTitle", "visi", "misi"]
     },

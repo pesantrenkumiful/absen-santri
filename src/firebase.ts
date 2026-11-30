@@ -156,14 +156,16 @@ export async function deleteGuruFromFirestore(guruId: number) {
   }
 }
 
-// Absensi Persistence
+// Absensi Persistence (deterministic doc ID prevents duplicate attendance across concurrent devices)
 export async function saveBatchAbsensiToFirestore(records: AbsensiRecord[]) {
   const path = 'absensis';
   try {
     const batch = writeBatch(db);
     records.forEach((rec) => {
-      const docRef = doc(db, 'absensis', String(rec.id));
-      batch.set(docRef, rec, { merge: true });
+      const sesiKey = rec.sesi || 'madrasah';
+      const deterministicDocId = `${rec.tanggal}_${sesiKey}_${rec.santriId}`;
+      const docRef = doc(db, 'absensis', deterministicDocId);
+      batch.set(docRef, { ...rec, sesi: sesiKey });
     });
     await batch.commit();
   } catch (err) {

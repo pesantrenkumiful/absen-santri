@@ -1,13 +1,31 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
-import { Santri, AbsensiRecord, Guru, SesiAbsen, SESI_ABSEN_CONFIG, ALL_SESI_ABSEN } from '../types';
+import {
+  Santri,
+  AbsensiRecord,
+  Guru,
+  SesiAbsen,
+  SESI_ABSEN_CONFIG,
+  ALL_SESI_ABSEN,
+  JadwalAbsenConfig,
+} from '../types';
 import { playScanSound } from '../utils/sound';
-import { getDefaultSesiNow } from '../utils/dateHelper';
+import {
+  getDefaultSesiNow,
+  getActiveSesiNow,
+  getNextSessionAfter,
+  getUpcomingSessionNow,
+  getLocalTodayStr,
+  formatIndonesianDate,
+  checkSessionTimeWindow,
+  getSessionSchedule,
+} from '../utils/dateHelper';
 
 interface QrAttendanceScannerProps {
   currentGuru: Guru;
   santris: Santri[];
   absensis: AbsensiRecord[];
+  jadwalAbsen?: JadwalAbsenConfig;
   onRecordAttendance: (
     santriId: number,
     tanggal: string,
@@ -34,18 +52,40 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
   currentGuru,
   santris,
   absensis,
+  jadwalAbsen,
   onRecordAttendance,
   onShowToast,
   onClose,
 }) => {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const [scanDate, setScanDate] = useState<string>(todayStr);
-  const [selectedSesi, setSelectedSesi] = useState<SesiAbsen>(() => getDefaultSesiNow());
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const todayStr = getLocalTodayStr(nowTick);
+  const scanDate = todayStr; // Strictly locked to today — cannot backdate/future-date attendance
+  const [selectedSesi, setSelectedSesi] = useState<SesiAbsen>(() => getDefaultSesiNow(jadwalAbsen));
   const [filterClass, setFilterClass] = useState<string>(
     currentGuru.assignedClasses && currentGuru.assignedClasses.length > 0
       ? currentGuru.assignedClasses[0]
       : 'ALL'
   );
+
+  // Live clock tick every 10 seconds to update session time-window status automatically
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTick(new Date());
+    }, 10000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Automatically jump to the currently active session when schedule loads from Firestore
+  useEffect(() => {
+    const active = getActiveSesiNow(jadwalAbsen, new Date());
+    if (active) {
+      setSelectedSesi(active);
+    }
+  }, [jadwalAbsen]);
+
+  const activeSesiNow = getActiveSesiNow(jadwalAbsen, nowTick);
+  const upcomingSesiInfo = getUpcomingSessionNow(jadwalAbsen, nowTick);
+  const timeValidation = checkSessionTimeWindow(selectedSesi, scanDate, jadwalAbsen, nowTick);
 
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -66,7 +106,31 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
 
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
   const isCooldownRef = useRef<boolean>(false);
+  const recentlyRecordedKeysRef = useRef<Set<string>>(new Set());
   const scannerContainerId = 'qr-reader-viewport';
+
+  // Keep latest reactive values in ref so live Html5Qrcode camera callback never uses stale closures
+  const latestRef = useRef({
+    santris,
+    absensis,
+    selectedSesi,
+    scanDate,
+    jadwalAbsen,
+  });
+  latestRef.current = {
+    santris,
+    absensis,
+    selectedSesi,
+    scanDate,
+    jadwalAbsen,
+  };
+
+  // Automatically stop live camera if session becomes locked (outside scheduled time window)
+  useEffect(() => {
+    if (!timeValidation.allowed && isScanning) {
+      stopCameraScanner();
+    }
+  }, [timeValidation.allowed, isScanning]);
 
   // Available classes for filtering
   const availableClasses = currentGuru.assignedClasses && currentGuru.assignedClasses.length > 0
@@ -115,6 +179,18 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
   };
 
   const startCameraScanner = async (cameraId?: string) => {
+    const liveCheck = checkSessionTimeWindow(
+      latestRef.current.selectedSesi,
+      latestRef.current.scanDate,
+      latestRef.current.jadwalAbsen,
+      new Date()
+    );
+    if (!liveCheck.allowed) {
+      playScanSound('error');
+      onShowToast(`🚫 Kamera terkunci: ${liveCheck.message}`, 'error');
+      return;
+    }
+
     setCameraError(null);
     const targetCam = cameraId || selectedCameraId;
 
@@ -164,7 +240,7 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
   };
 
-  // Process decoded QR payload with strict "HANYA 1 KALI" rule
+  // Process decoded QR payload with strict TIME WINDOW + "HANYA 1 KALI PER SESI" rules
   const handleDecodedQr = (rawText: string) => {
     if (isCooldownRef.current) return;
     isCooldownRef.current = true;
@@ -172,11 +248,47 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
       isCooldownRef.current = false;
     }, 1800); // Cooldown to avoid rapid repeated triggers of the same QR
 
-    const nowTime = new Date().toLocaleTimeString('id-ID', {
+    const {
+      santris: currentSantris,
+      absensis: currentAbsensis,
+      selectedSesi: currentSesi,
+      scanDate: currentDate,
+      jadwalAbsen: currentJadwal,
+    } = latestRef.current;
+
+    const nowDateObj = new Date();
+    const nowTime = nowDateObj.toLocaleTimeString('id-ID', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
     });
+
+    // ========================================================
+    // CRITICAL REQUIREMENT 1: HANYA BISA ABSEN PADA WAKTUNYA
+    // ========================================================
+    const liveTimeCheck = checkSessionTimeWindow(currentSesi, currentDate, currentJadwal, nowDateObj);
+    if (!liveTimeCheck.allowed) {
+      playScanSound('error');
+      const errItem: ScanHistoryItem = {
+        id: `${Date.now()}`,
+        santriId: 0,
+        nama: 'Di Luar Jadwal Absen',
+        nis: '-',
+        kelas: SESI_ABSEN_CONFIG[currentSesi].nama,
+        sesi: currentSesi,
+        time: nowTime,
+        status: 'ERROR',
+        message: `Ditolak — Bukan Waktu Absen (${liveTimeCheck.scheduleLabel})`,
+      };
+      setScanHistory((prev) => [errItem, ...prev.slice(0, 49)]);
+      setLastScannedResult({
+        status: 'ERROR',
+        message: `Presensi DITOLAK! ${liveTimeCheck.message}`,
+        timestamp: nowTime,
+      });
+      onShowToast(`🚫 ${liveTimeCheck.message}`, 'error');
+      return;
+    }
 
     let targetSantri: Santri | undefined;
 
@@ -184,7 +296,7 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     try {
       const parsed = JSON.parse(rawText);
       if (parsed && (parsed.id || parsed.nis)) {
-        targetSantri = santris.find(
+        targetSantri = currentSantris.find(
           (s) => s.id === parsed.id || (parsed.nis && s.nis.trim() === String(parsed.nis).trim())
         );
       }
@@ -195,12 +307,14 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         const parts = clean.split(':');
         const nisPart = parts[parts.length - 1];
         const idPart = parts[parts.length - 2];
-        targetSantri = santris.find(
+        targetSantri = currentSantris.find(
           (s) => s.nis === nisPart || (idPart && s.id === Number(idPart))
         );
       } else {
         // Direct NIS match
-        targetSantri = santris.find((s) => s.nis.trim() === clean || s.nama.toLowerCase() === clean.toLowerCase());
+        targetSantri = currentSantris.find(
+          (s) => s.nis.trim() === clean || s.nama.toLowerCase() === clean.toLowerCase()
+        );
       }
     }
 
@@ -213,7 +327,7 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         nama: 'Tidak Dikenali',
         nis: rawText.slice(0, 20),
         kelas: '-',
-        sesi: selectedSesi,
+        sesi: currentSesi,
         time: nowTime,
         status: 'ERROR',
         message: 'QR Code tidak terdaftar di database santri pondok!',
@@ -229,31 +343,38 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
 
     // ========================================================
-    // CRITICAL REQUIREMENT: SCAN HANYA 1 KALI PER SESI
+    // CRITICAL REQUIREMENT 2: SUDAH ABSEN TIDAK BISA ABSEN LAGI
     // ========================================================
-    const existing = absensis.find(
+    const scanKey = `${targetSantri.id}|${currentDate}|${currentSesi}`;
+    const existing = currentAbsensis.find(
       (a) =>
         a.santriId === targetSantri!.id &&
-        a.tanggal === scanDate &&
-        (a.sesi || 'madrasah') === selectedSesi
+        a.tanggal === currentDate &&
+        (a.sesi || 'madrasah') === currentSesi
     );
 
-    const sesiInfo = SESI_ABSEN_CONFIG[selectedSesi];
+    const sesiInfo = SESI_ABSEN_CONFIG[currentSesi];
 
-    if (existing) {
+    if (existing || recentlyRecordedKeysRef.current.has(scanKey)) {
       // REJECT DUPLICATE SCAN
       playScanSound('duplicate');
 
-      const statusLabel =
-        existing.status === 'H'
-          ? 'Hadir'
-          : existing.status === 'S'
-          ? 'Sakit'
-          : existing.status === 'I'
-          ? 'Izin'
-          : 'Alpha';
+      const statusLabel = !existing
+        ? 'Hadir'
+        : existing.status === 'H'
+        ? 'Hadir'
+        : existing.status === 'S'
+        ? 'Sakit'
+        : existing.status === 'I'
+        ? 'Izin'
+        : 'Alpha';
 
-      const dupMessage = `Presensi DITOLAK! Santri sudah melakukan presensi [${sesiInfo.nama}] hari ini (${scanDate}) dengan status: ${statusLabel}. Presensi QR dibatasi hanya 1 kali untuk sesi ini.`;
+      const nextSesi = getNextSessionAfter(currentSesi, currentJadwal);
+      const nextWindowText = nextSesi.isTomorrow
+        ? `besok pada ${nextSesi.nama} (${nextSesi.scheduleLabel})`
+        : `${nextSesi.nama} (${nextSesi.scheduleLabel})`;
+
+      const dupMessage = `Presensi DITOLAK! Santri sudah melakukan presensi [${sesiInfo.nama}] hari ini (${formatIndonesianDate(currentDate)}) dengan status: ${statusLabel}. Tidak bisa absen lagi sebelum masuk waktu ${nextWindowText}.`;
 
       const dupItem: ScanHistoryItem = {
         id: `${Date.now()}`,
@@ -261,10 +382,10 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         nama: targetSantri.nama,
         nis: targetSantri.nis,
         kelas: targetSantri.kelas,
-        sesi: selectedSesi,
+        sesi: currentSesi,
         time: nowTime,
         status: 'DUPLICATE',
-        message: `Sudah Absen [${sesiInfo.nama}] - Ditolak (1x Scan)`,
+        message: `Sudah Absen [${sesiInfo.nama}] - Terkunci sampai ${nextSesi.nama}`,
       };
 
       setScanHistory((prev) => [dupItem, ...prev.slice(0, 49)]);
@@ -277,19 +398,20 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
       });
 
       onShowToast(
-        `⚠️ Scan Ditolak: ${targetSantri.nama} SUDAH absen untuk [${sesiInfo.nama}]! (Hanya 1 kali)`,
+        `⚠️ Ditolak: ${targetSantri.nama} SUDAH absen [${sesiInfo.nama}]! Baru bisa absen lagi pada ${nextWindowText}.`,
         'warning'
       );
       return;
     }
 
     // ========================================================
-    // FIRST SCAN OF THIS SESSION: SUCCESS RECORD
+    // FIRST SCAN OF THIS SESSION WITHIN SCHEDULE: SUCCESS RECORD
     // ========================================================
+    recentlyRecordedKeysRef.current.add(scanKey);
     playScanSound('success');
 
-    // Record attendance as HADIR for selectedSesi
-    onRecordAttendance(targetSantri.id, scanDate, 'H', selectedSesi);
+    // Record attendance as HADIR for currentSesi
+    onRecordAttendance(targetSantri.id, currentDate, 'H', currentSesi);
 
     const successItem: ScanHistoryItem = {
       id: `${Date.now()}`,
@@ -297,7 +419,7 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
       nama: targetSantri.nama,
       nis: targetSantri.nis,
       kelas: targetSantri.kelas,
-      sesi: selectedSesi,
+      sesi: currentSesi,
       time: nowTime,
       status: 'SUCCESS',
       message: `Presensi [${sesiInfo.nama}] Hadir Berhasil Tercatat`,
@@ -395,8 +517,8 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         )}
       </div>
 
-      {/* Pilihan 3 Sesi Presensi Harian (Wajib Pilih Sesi) */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-2.5">
+      {/* Pilihan 3 Sesi Presensi Harian (Wajib Pilih Sesi & Sesuai Jam Jadwal) */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/90 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2">
           <div className="flex items-center gap-2">
             <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs font-bold">
@@ -407,14 +529,23 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
                 Pilih Sesi Presensi Aktif:
               </h3>
               <p className="text-[11px] text-slate-500">
-                Tiap sesi memiliki kuota 1x scan terpisah per santri per hari
+                Absen hanya dibuka sesuai jam jadwal &amp; maksimal 1x per sesi per hari
               </p>
             </div>
           </div>
-          <div className="text-xs font-semibold text-slate-600">
-            Sesi Terpilih:{' '}
-            <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-              {SESI_ABSEN_CONFIG[selectedSesi].labelLengkap}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600">
+            <span className="bg-slate-100 text-slate-700 font-mono font-bold px-2.5 py-1 rounded-lg border border-slate-200">
+              <i className="fa-regular fa-clock mr-1 text-emerald-700"></i>
+              {timeValidation.currentTimeStr} WIB
+            </span>
+            <span
+              className={`font-bold px-2.5 py-1 rounded-lg border text-[11px] ${
+                timeValidation.allowed
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                  : 'bg-rose-50 text-rose-800 border-rose-200'
+              }`}
+            >
+              {timeValidation.allowed ? '● Waktu Absen Dibuka' : '🔒 Di Luar Waktu Absen'}
             </span>
           </div>
         </div>
@@ -422,6 +553,8 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {ALL_SESI_ABSEN.map((sesiKey) => {
             const cfg = SESI_ABSEN_CONFIG[sesiKey];
+            const sched = getSessionSchedule(sesiKey, jadwalAbsen);
+            const sesiCheck = checkSessionTimeWindow(sesiKey, scanDate, jadwalAbsen, nowTick);
             const isSelected = selectedSesi === sesiKey;
             return (
               <button
@@ -447,32 +580,67 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
                       {cfg.labelLengkap}
                     </p>
                     <p className={`text-[10px] truncate ${isSelected ? 'text-emerald-100' : 'text-slate-500'}`}>
-                      {cfg.waktuPerkiraan}
+                      {sched.mulai} - {sched.selesai} WIB
                     </p>
                   </div>
                 </div>
-                {isSelected && (
-                  <span className="bg-white/25 text-white text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider shrink-0 ml-1">
-                    Aktif
-                  </span>
-                )}
+                <span
+                  className={`text-[9px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider shrink-0 ml-1 ${
+                    sesiCheck.allowed
+                      ? isSelected
+                        ? 'bg-white/25 text-white'
+                        : 'bg-emerald-100 text-emerald-800'
+                      : isSelected
+                      ? 'bg-black/25 text-white/90'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}
+                >
+                  {sesiCheck.allowed ? 'Dibuka' : 'Terkunci'}
+                </span>
               </button>
             );
           })}
         </div>
+
+        {!timeValidation.allowed && (
+          <div className="bg-rose-50 border border-rose-300 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-rose-900">
+            <div className="flex items-start gap-2.5">
+              <i className="fa-solid fa-lock text-rose-600 text-sm mt-0.5 shrink-0"></i>
+              <div>
+                <p className="font-bold text-rose-900">Pemindai Presensi Terkunci — Bukan Waktu Absen</p>
+                <p className="text-[11px] text-rose-800 mt-0.5 leading-relaxed">
+                  {timeValidation.message}{' '}
+                  {activeSesiNow
+                    ? `Sesi yang sedang dibuka saat ini: ${SESI_ABSEN_CONFIG[activeSesiNow].labelLengkap}.`
+                    : `Jadwal berikutnya: ${upcomingSesiInfo.isTomorrow ? 'Besok, ' : ''}${upcomingSesiInfo.nama} (${upcomingSesiInfo.scheduleLabel}).`}
+                </p>
+              </div>
+            </div>
+            {activeSesiNow && activeSesiNow !== selectedSesi && (
+              <button
+                type="button"
+                onClick={() => setSelectedSesi(activeSesiNow)}
+                className="self-start sm:self-center shrink-0 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg transition cursor-pointer"
+              >
+                Pindah ke {SESI_ABSEN_CONFIG[activeSesiNow].nama}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Control Bar: Date & Class Selector & Camera Controls */}
+      {/* Control Bar: Locked Today Date & Class Selector & Camera Controls */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Presensi:</label>
-            <input
-              type="date"
-              value={scanDate}
-              onChange={(e) => setScanDate(e.target.value)}
-              className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 font-bold text-slate-800 cursor-pointer focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-            />
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Presensi (Otomatis Hari Ini):</label>
+            <div className="bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5 font-bold text-slate-700 flex items-center gap-1.5 select-none">
+              <i className="fa-solid fa-calendar-check text-emerald-700"></i>
+              <span>{formatIndonesianDate(scanDate)}</span>
+              <span className="text-[10px] font-semibold bg-white border border-slate-200 text-slate-500 px-1.5 py-0.5 rounded-md ml-1">
+                Terkunci Hari Ini
+              </span>
+            </div>
           </div>
 
           <div>
@@ -518,10 +686,15 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
             <button
               onClick={() => startCameraScanner()}
               type="button"
-              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold px-4 py-2 rounded-xl transition flex items-center space-x-2 shadow-sm cursor-pointer"
+              disabled={!timeValidation.allowed}
+              className={`font-bold px-4 py-2 rounded-xl transition flex items-center space-x-2 shadow-sm ${
+                timeValidation.allowed
+                  ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
+                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+              }`}
             >
-              <i className="fa-solid fa-video"></i>
-              <span>Nyalakan Kamera</span>
+              <i className={`fa-solid ${timeValidation.allowed ? 'fa-video' : 'fa-lock'}`}></i>
+              <span>{timeValidation.allowed ? 'Nyalakan Kamera' : 'Kamera Terkunci'}</span>
             </button>
           ) : (
             <button
@@ -535,12 +708,19 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
           )}
 
           {/* Upload QR Image File Fallback */}
-          <label className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-3 py-2 rounded-xl transition flex items-center space-x-1.5 cursor-pointer border border-slate-200">
+          <label
+            className={`font-semibold px-3 py-2 rounded-xl transition flex items-center space-x-1.5 border ${
+              timeValidation.allowed
+                ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200 cursor-pointer'
+                : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
+            }`}
+          >
             <i className="fa-solid fa-file-image text-emerald-700"></i>
             <span>Upload Foto QR</span>
             <input
               type="file"
               accept="image/*"
+              disabled={!timeValidation.allowed}
               className="hidden"
               onChange={handleFileUpload}
             />
@@ -563,20 +743,35 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
 
             {!isScanning && (
               <div className="py-12 px-4 text-center space-y-3 z-10">
-                <div className="w-20 h-20 mx-auto rounded-3xl bg-slate-800/90 border border-slate-700 flex items-center justify-center text-4xl text-emerald-400 shadow-inner">
-                  <i className="fa-solid fa-camera"></i>
+                <div
+                  className={`w-20 h-20 mx-auto rounded-3xl border flex items-center justify-center text-4xl shadow-inner ${
+                    timeValidation.allowed
+                      ? 'bg-slate-800/90 border-slate-700 text-emerald-400'
+                      : 'bg-rose-950/70 border-rose-700/60 text-rose-400'
+                  }`}
+                >
+                  <i className={`fa-solid ${timeValidation.allowed ? 'fa-camera' : 'fa-clock'}`}></i>
                 </div>
-                <h4 className="font-bold text-base text-slate-100">Kamera Sedang Tidak Aktif</h4>
+                <h4 className="font-bold text-base text-slate-100">
+                  {timeValidation.allowed ? 'Kamera Sedang Tidak Aktif' : 'Presensi Belum / Sudah Ditutup'}
+                </h4>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto">
-                  Klik tombol di bawah untuk menyalakan kamera laptop/smartphone dan arahkan kartu QR santri ke dalam kotak.
+                  {timeValidation.allowed
+                    ? 'Klik tombol di bawah untuk menyalakan kamera laptop/smartphone dan arahkan kartu QR santri ke dalam kotak.'
+                    : timeValidation.message}
                 </p>
                 <button
                   onClick={() => startCameraScanner()}
                   type="button"
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-5 py-2.5 rounded-xl transition shadow cursor-pointer inline-flex items-center space-x-2"
+                  disabled={!timeValidation.allowed}
+                  className={`text-xs font-bold px-5 py-2.5 rounded-xl transition shadow inline-flex items-center space-x-2 ${
+                    timeValidation.allowed
+                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                      : 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                  }`}
                 >
-                  <i className="fa-solid fa-play"></i>
-                  <span>Aktifkan Pemindai Sekarang</span>
+                  <i className={`fa-solid ${timeValidation.allowed ? 'fa-play' : 'fa-lock'}`}></i>
+                  <span>{timeValidation.allowed ? 'Aktifkan Pemindai Sekarang' : 'Di Luar Waktu Absen'}</span>
                 </button>
               </div>
             )}
@@ -603,21 +798,33 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
                 <i className="fa-solid fa-keyboard text-emerald-700"></i>
                 <span>Input Cepat / Simulasi Scan Barcode</span>
               </span>
-              <span className="text-[10px] text-slate-400">Alternatif jika kamera terhalang</span>
+              <span className="text-[10px] text-slate-400">
+                {timeValidation.allowed ? 'Alternatif jika kamera terhalang' : 'Terkunci di luar jadwal'}
+              </span>
             </div>
             <form onSubmit={handleManualSubmit} className="flex gap-2">
               <input
                 type="text"
-                placeholder="Ketik NIS Santri (misal: 202401) lalu Enter..."
+                disabled={!timeValidation.allowed}
+                placeholder={
+                  timeValidation.allowed
+                    ? 'Ketik NIS Santri (misal: 202401) lalu Enter...'
+                    : `Absen hanya dibuka pukul ${timeValidation.scheduleLabel}`
+                }
                 value={manualInput}
                 onChange={(e) => setManualInput(e.target.value)}
-                className="flex-grow bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="flex-grow bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
               />
               <button
                 type="submit"
-                className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs cursor-pointer flex items-center space-x-1"
+                disabled={!timeValidation.allowed}
+                className={`text-xs font-bold px-4 py-2 rounded-xl transition shadow-xs flex items-center space-x-1 ${
+                  timeValidation.allowed
+                    ? 'bg-emerald-800 hover:bg-emerald-900 text-white cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
               >
-                <i className="fa-solid fa-arrow-turn-down-left"></i>
+                <i className={`fa-solid ${timeValidation.allowed ? 'fa-arrow-turn-down-left' : 'fa-lock'}`}></i>
                 <span>Scan</span>
               </button>
             </form>

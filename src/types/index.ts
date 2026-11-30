@@ -108,6 +108,19 @@ export const SESI_ABSEN_CONFIG: Record<SesiAbsen, SesiAbsenInfo> = {
 
 export const ALL_SESI_ABSEN: SesiAbsen[] = ['subuh', 'madrasah', 'sorogan'];
 
+export interface JadwalSesiWindow {
+  mulai: string;   // Format HH:mm (24 jam), misal '04:30'
+  selesai: string; // Format HH:mm (24 jam), misal '06:00'
+}
+
+export type JadwalAbsenConfig = Record<SesiAbsen, JadwalSesiWindow>;
+
+export const DEFAULT_JADWAL_ABSEN: JadwalAbsenConfig = {
+  subuh: { mulai: '04:30', selesai: '06:00' },
+  madrasah: { mulai: '07:30', selesai: '12:30' },
+  sorogan: { mulai: '18:30', selesai: '20:30' },
+};
+
 export interface AbsensiRecord {
   id: number;
   santriId: number;
@@ -157,6 +170,7 @@ export interface LandingCMS {
   alamat: string;
   telpWA: string;
   email: string;
+  jadwalAbsen?: JadwalAbsenConfig;
 }
 
 export interface ActiveUser {

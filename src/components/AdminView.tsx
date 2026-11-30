@@ -12,6 +12,7 @@ import {
   SesiAbsen,
   SESI_ABSEN_CONFIG,
   ALL_SESI_ABSEN,
+  DEFAULT_JADWAL_ABSEN,
 } from '../types';
 import {
   FORMAL_SMP_SANTRIWAN,
@@ -1112,12 +1113,77 @@ Maksimal 3-4 kalimat.`;
               </div>
             </div>
 
+            {/* Pengaturan Jadwal Waktu 3 Sesi Absen */}
+            <div className="bg-emerald-50/70 border border-emerald-200 p-4 rounded-2xl space-y-3">
+              <div>
+                <h4 className="font-bold text-emerald-950 text-xs flex items-center gap-1.5">
+                  <i className="fa-solid fa-clock text-emerald-700"></i>
+                  <span>Jadwal Waktu 3 Sesi Absen (Kunci Otomatis Di Luar Jam):</span>
+                </h4>
+                <p className="text-[11px] text-emerald-800/80 mt-0.5">
+                  Guru &amp; Pemindai QR hanya dapat mencatat presensi sesuai rentang jam di bawah ini, dan tiap santri hanya bisa absen 1 kali per sesi.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {ALL_SESI_ABSEN.map((sesiKey) => {
+                  const info = SESI_ABSEN_CONFIG[sesiKey];
+                  const currentWin = cmsForm.jadwalAbsen?.[sesiKey] || DEFAULT_JADWAL_ABSEN[sesiKey];
+                  const updateWindow = (field: 'mulai' | 'selesai', val: string) => {
+                    setCmsForm((prev) => ({
+                      ...prev,
+                      jadwalAbsen: {
+                        subuh: prev.jadwalAbsen?.subuh || { ...DEFAULT_JADWAL_ABSEN.subuh },
+                        madrasah: prev.jadwalAbsen?.madrasah || { ...DEFAULT_JADWAL_ABSEN.madrasah },
+                        sorogan: prev.jadwalAbsen?.sorogan || { ...DEFAULT_JADWAL_ABSEN.sorogan },
+                        [sesiKey]: {
+                          ...currentWin,
+                          [field]: val,
+                        },
+                      },
+                    }));
+                  };
+                  return (
+                    <div key={sesiKey} className="bg-white border border-emerald-200/80 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0 ${info.activeBg}`}>
+                          {info.nomor}
+                        </span>
+                        <span className="font-bold text-slate-800 text-xs">{info.nama}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Jam Mulai:</label>
+                          <input
+                            type="time"
+                            required
+                            value={currentWin.mulai}
+                            onChange={(e) => updateWindow('mulai', e.target.value)}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1.5 font-mono font-bold text-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">Jam Selesai:</label>
+                          <input
+                            type="time"
+                            required
+                            value={currentWin.selesai}
+                            onChange={(e) => updateWindow('selesai', e.target.value)}
+                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1.5 font-mono font-bold text-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <button
               type="submit"
               className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3.5 rounded-xl shadow-md transition flex items-center justify-center space-x-2 text-sm cursor-pointer"
             >
               <i className="fa-solid fa-floppy-disk"></i>
-              <span>Simpan Perubahan Tampilan Depan</span>
+              <span>Simpan Perubahan Tampilan Depan &amp; Jadwal Absen</span>
             </button>
           </form>
         </div>

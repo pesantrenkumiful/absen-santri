@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   LandingCMS,
   Santri,
@@ -46,6 +46,7 @@ import {
   saveMessageToFirestore,
   markMessagesReadInFirestore,
 } from './firebase';
+import { checkSessionTimeWindow } from './utils/dateHelper';
 
 export default function App() {
   // Persisted state with local storage fallbacks
@@ -204,10 +205,18 @@ export default function App() {
             }
           });
 
-          // Subscribe to Absensis
+          // Subscribe to Absensis (deduplicate by santriId + tanggal + sesi)
           unsubAbsensis = listenToCollection<AbsensiRecord>('absensis', (cloudAbsensis) => {
             if (cloudAbsensis && cloudAbsensis.length > 0) {
-              setAbsensis(cloudAbsensis.sort((a, b) => a.id - b.id));
+              const sorted = [...cloudAbsensis].sort((a, b) => a.id - b.id);
+              const uniqueMap = new Map<string, AbsensiRecord>();
+              sorted.forEach((rec) => {
+                const key = `${rec.santriId}|${rec.tanggal}|${rec.sesi || 'madrasah'}`;
+                if (!uniqueMap.has(key)) {
+                  uniqueMap.set(key, rec);
+                }
+              });
+              setAbsensis(Array.from(uniqueMap.values()));
             }
           });
 
@@ -491,7 +500,17 @@ export default function App() {
     }
   };
 
-  // Batch attendance saving with Firestore sync
+  // Synchronous guard ref to prevent rapid double-submission race conditions
+  const recordedAbsenKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const keys = new Set<string>();
+    absensis.forEach((a) => {
+      keys.add(`${a.santriId}|${a.tanggal}|${a.sesi || 'madrasah'}`);
+    });
+    recordedAbsenKeysRef.current = keys;
+  }, [absensis]);
+
+  // Batch attendance saving with Firestore sync (strictly enforces 1x per session + active time window)
   const handleSaveBatchAbsensi = (
     records: {
       santriId: number;
@@ -501,53 +520,62 @@ export default function App() {
       waktuScan?: string;
       metode?: 'QR_SCAN' | 'MANUAL';
     }[]
-  ) => {
+  ): { savedCount: number; skippedDuplicate: number; skippedOutOfTime: number } => {
+    const now = new Date();
     const toSave: AbsensiRecord[] = [];
-    setAbsensis((prev) => {
-      let updated = [...prev];
-      records.forEach((rec) => {
-        const targetSesi = rec.sesi || 'madrasah';
-        const idx = updated.findIndex(
-          (a) =>
-            a.santriId === rec.santriId &&
-            a.tanggal === rec.tanggal &&
-            (a.sesi || 'madrasah') === targetSesi
-        );
-        if (idx !== -1) {
-          const updatedRec: AbsensiRecord = {
-            ...updated[idx],
-            status: rec.status,
-            sesi: targetSesi,
-            metode: rec.metode || updated[idx].metode || 'MANUAL',
-          };
-          const resolvedWaktuScan = rec.waktuScan || updated[idx].waktuScan;
-          if (resolvedWaktuScan) {
-            updatedRec.waktuScan = resolvedWaktuScan;
-          }
-          updated[idx] = updatedRec;
-          toSave.push(updated[idx]);
-        } else {
-          const newId = updated.length > 0 ? Math.max(...updated.map((a) => a.id)) + 1 : 1;
-          const newRec: AbsensiRecord = {
-            id: newId,
-            santriId: rec.santriId,
-            tanggal: rec.tanggal,
-            sesi: targetSesi,
-            status: rec.status,
-            metode: rec.metode || 'MANUAL',
-          };
-          if (rec.waktuScan) {
-            newRec.waktuScan = rec.waktuScan;
-          }
-          updated.push(newRec);
-          toSave.push(newRec);
-        }
-      });
-      return updated;
+    let skippedDuplicate = 0;
+    let skippedOutOfTime = 0;
+
+    let nextId = absensis.length > 0 ? Math.max(...absensis.map((a) => a.id)) + 1 : 1;
+    const existingKeys = new Set(recordedAbsenKeysRef.current);
+    absensis.forEach((a) => {
+      existingKeys.add(`${a.santriId}|${a.tanggal}|${a.sesi || 'madrasah'}`);
     });
+
+    records.forEach((rec) => {
+      const targetSesi = rec.sesi || 'madrasah';
+      const timeCheck = checkSessionTimeWindow(targetSesi, rec.tanggal, cms.jadwalAbsen, now);
+      if (!timeCheck.allowed) {
+        skippedOutOfTime += 1;
+        return;
+      }
+
+      const key = `${rec.santriId}|${rec.tanggal}|${targetSesi}`;
+      if (existingKeys.has(key)) {
+        skippedDuplicate += 1;
+        return;
+      }
+
+      existingKeys.add(key);
+      recordedAbsenKeysRef.current.add(key);
+      const newRec: AbsensiRecord = {
+        id: nextId++,
+        santriId: rec.santriId,
+        tanggal: rec.tanggal,
+        sesi: targetSesi,
+        status: rec.status,
+        metode: rec.metode || 'MANUAL',
+      };
+      if (rec.waktuScan) {
+        newRec.waktuScan = rec.waktuScan;
+      }
+      toSave.push(newRec);
+    });
+
     if (toSave.length > 0) {
+      setAbsensis((prev) => {
+        const prevKeys = new Set(
+          prev.map((a) => `${a.santriId}|${a.tanggal}|${a.sesi || 'madrasah'}`)
+        );
+        const trulyNew = toSave.filter(
+          (r) => !prevKeys.has(`${r.santriId}|${r.tanggal}|${r.sesi || 'madrasah'}`)
+        );
+        return trulyNew.length > 0 ? [...prev, ...trulyNew] : prev;
+      });
       saveBatchAbsensiToFirestore(toSave);
     }
+
+    return { savedCount: toSave.length, skippedDuplicate, skippedOutOfTime };
   };
 
   // Pelanggaran with Firestore sync
@@ -714,6 +742,7 @@ export default function App() {
             currentGuru={currentGuruData}
             santris={santris}
             absensis={absensis}
+            jadwalAbsen={cms.jadwalAbsen}
             onSaveBatchAbsensi={handleSaveBatchAbsensi}
             pelanggarans={pelanggarans}
             onAddPelanggaran={handleAddPelanggaran}
