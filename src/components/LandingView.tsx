@@ -8,8 +8,7 @@ interface LandingViewProps {
 
 export const LandingView: React.FC<LandingViewProps> = ({ cms, onSelectRole }) => {
   // Default fallback image if no custom photo uploaded yet by Admin
-  const defaultHeroImage =
-    'https://images.unsplash.com/photo-1591604466107-ec97de577aff?auto=format&fit=crop&w=1200&q=80';
+  const defaultHeroImage = '/masjid-pesantren.svg';
 
   const heroPhoto = cms.heroImageUrl || defaultHeroImage;
 
@@ -41,6 +40,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ cms, onSelectRole }) =
                 <img
                   src={heroPhoto}
                   alt={cms.namaPesantren}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute bottom-2.5 left-2.5 bg-slate-950/75 backdrop-blur-md px-2.5 py-1 rounded-lg text-[10px] text-emerald-200 border border-emerald-500/20 flex items-center gap-1.5 shadow-sm">

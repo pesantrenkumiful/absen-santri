@@ -88,9 +88,10 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
   const timeValidation = checkSessionTimeWindow(selectedSesi, scanDate, jadwalAbsen, nowTick);
 
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const [isStartingCamera, setIsStartingCamera] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [availableCameras, setAvailableCameras] = useState<{ id: string; label: string }[]>([]);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+  const [selectedCameraId, setSelectedCameraId] = useState<string>('MAIN_REAR');
 
   const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
   const [lastScannedResult, setLastScannedResult] = useState<{
@@ -137,26 +138,83 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     ? currentGuru.assignedClasses
     : Array.from(new Set(santris.map((s) => s.kelas)));
 
-  // Load available cameras
-  useEffect(() => {
-    Html5Qrcode.getCameras()
-      .then((cameras) => {
-        if (cameras && cameras.length > 0) {
-          setAvailableCameras(cameras);
-          // Prefer back/environment camera if present
-          const backCam = cameras.find((c) =>
-            c.label.toLowerCase().includes('back') || c.label.toLowerCase().includes('rear') || c.label.toLowerCase().includes('environment')
-          );
-          setSelectedCameraId(backCam ? backCam.id : cameras[0].id);
-        } else {
-          setCameraError('Tidak ditemukan perangkat kamera yang aktif pada perangkat ini.');
-        }
-      })
-      .catch((err) => {
-        console.warn('Camera permission check / enumeration error:', err);
-        setCameraError('Izin akses kamera belum diberikan atau kamera tidak tersedia.');
-      });
+  // Pick the primary rear ("kamera utama") camera when multiple lenses exist
+  const pickMainRearCamera = (cameras: { id: string; label: string }[]) => {
+    let bestCam: { id: string; label: string } | null = null;
+    let bestScore = 0;
 
+    for (const cam of cameras) {
+      const label = (cam.label || '').toLowerCase();
+      let score = 0;
+
+      if (
+        label.includes('back') ||
+        label.includes('rear') ||
+        label.includes('belakang') ||
+        label.includes('environment')
+      ) {
+        score += 100;
+      }
+      if (
+        label.includes('camera2 0') ||
+        label.includes('camera 0') ||
+        label.includes('main') ||
+        label.includes('utama') ||
+        label.includes('primary')
+      ) {
+        score += 25;
+      }
+      if (
+        label.includes('front') ||
+        label.includes('depan') ||
+        label.includes('user') ||
+        label.includes('selfie') ||
+        label.includes('facetime')
+      ) {
+        score -= 120;
+      }
+      if (
+        label.includes('ultra') ||
+        label.includes('macro') ||
+        label.includes('tele') ||
+        label.includes('depth') ||
+        label.includes('ir ') ||
+        label.includes('virtual') ||
+        label.includes('0.5')
+      ) {
+        score -= 40;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestCam = cam;
+      }
+    }
+
+    return bestCam;
+  };
+
+  // Softly refresh available video input devices without triggering premature permission errors
+  const refreshCameraList = async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices
+        .filter((d) => d.kind === 'videoinput' && d.deviceId)
+        .map((d, idx) => ({
+          id: d.deviceId,
+          label: d.label || `Kamera ${idx + 1}`,
+        }));
+      if (videoInputs.length > 0) {
+        setAvailableCameras(videoInputs);
+      }
+    } catch {
+      // Ignore silent enumeration errors until user activates camera
+    }
+  };
+
+  useEffect(() => {
+    refreshCameraList();
     return () => {
       stopCameraScanner();
     };
@@ -174,11 +232,12 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
       } finally {
         html5QrCodeRef.current = null;
         setIsScanning(false);
+        setIsStartingCamera(false);
       }
     }
   };
 
-  const startCameraScanner = async (cameraId?: string) => {
+  const startCameraScanner = async (cameraIdOverride?: string) => {
     const liveCheck = checkSessionTimeWindow(
       latestRef.current.selectedSesi,
       latestRef.current.scanDate,
@@ -192,10 +251,14 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
 
     setCameraError(null);
-    const targetCam = cameraId || selectedCameraId;
+    const targetCam = cameraIdOverride !== undefined ? cameraIdOverride : selectedCameraId;
 
     try {
       await stopCameraScanner();
+      setIsStartingCamera(true);
+
+      // Give React one frame to reveal the scanner viewport container before Html5Qrcode measures it
+      await new Promise((resolve) => requestAnimationFrame(resolve));
 
       const html5QrCode = new Html5Qrcode(scannerContainerId);
       html5QrCodeRef.current = html5QrCode;
@@ -206,36 +269,71 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
         aspectRatio: 1.0,
       };
 
-      const cameraParam = targetCam ? { deviceId: { exact: targetCam } } : { facingMode: 'environment' };
+      const onDecoded = (decodedText: string) => {
+        handleDecodedQr(decodedText);
+      };
 
-      try {
-        await html5QrCode.start(
-          cameraParam,
-          config,
-          (decodedText) => {
-            handleDecodedQr(decodedText);
-          },
-          () => {}
-        );
-      } catch (startErr: any) {
-        // Fallback to front camera or default available camera if environment camera is not found
-        console.warn('Initial camera start failed, attempting fallback camera:', startErr?.message);
-        await html5QrCode.start(
-          { facingMode: 'user' },
-          config,
-          (decodedText) => {
-            handleDecodedQr(decodedText);
-          },
-          () => {}
-        );
+      const tryStart = async (cameraIdOrConfig: string | MediaTrackConstraints) => {
+        await html5QrCode.start(cameraIdOrConfig, config, onDecoded, () => {});
+      };
+
+      if (targetCam && targetCam !== 'MAIN_REAR') {
+        try {
+          await tryStart({ deviceId: { exact: targetCam } });
+        } catch {
+          await tryStart({ facingMode: 'environment' });
+        }
+      } else {
+        // Default: Strictly prioritize the primary rear camera ("kamera utama")
+        let started = false;
+
+        try {
+          await tryStart({ facingMode: { exact: 'environment' } });
+          started = true;
+        } catch (exactErr: any) {
+          console.warn('Exact main rear camera constraint unavailable, checking camera list:', exactErr?.message);
+        }
+
+        if (!started) {
+          try {
+            const cameras = await Html5Qrcode.getCameras();
+            if (cameras && cameras.length > 0) {
+              setAvailableCameras(cameras);
+              const mainRear = pickMainRearCamera(cameras);
+              if (mainRear) {
+                await tryStart(mainRear.id);
+                started = true;
+              }
+            }
+          } catch (enumErr: any) {
+            console.warn('Camera enumeration fallback notice:', enumErr?.message);
+          }
+        }
+
+        if (!started) {
+          try {
+            await tryStart({ facingMode: 'environment' });
+            started = true;
+          } catch (envErr: any) {
+            console.warn('Ideal rear camera fallback notice, trying default camera:', envErr?.message);
+          }
+        }
+
+        if (!started) {
+          await tryStart({ facingMode: 'user' });
+        }
       }
 
       setIsScanning(true);
+      setIsStartingCamera(false);
+      // Populate labeled camera list after permission has been granted
+      refreshCameraList();
     } catch (err: any) {
       console.warn('Camera scanner initialization notice:', err?.message || err);
       setIsScanning(false);
+      setIsStartingCamera(false);
       setCameraError(
-        'Kamera tidak dapat diakses atau sedang digunakan aplikasi lain. Anda dapat menggunakan opsi Input NIS Manual di bawah.'
+        'Kamera utama tidak dapat diakses atau izin kamera belum diberikan. Anda tetap dapat menggunakan Input NIS Manual di bawah.'
       );
     }
   };
@@ -663,13 +761,15 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
               <select
                 value={selectedCameraId}
                 onChange={(e) => {
-                  setSelectedCameraId(e.target.value);
+                  const val = e.target.value;
+                  setSelectedCameraId(val);
                   if (isScanning) {
-                    startCameraScanner(e.target.value);
+                    startCameraScanner(val);
                   }
                 }}
                 className="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 font-medium text-slate-800 cursor-pointer focus:ring-2 focus:ring-emerald-500 focus:outline-none"
               >
+                <option value="MAIN_REAR">Kamera Utama (Belakang - Otomatis)</option>
                 {availableCameras.map((cam) => (
                   <option key={cam.id} value={cam.id}>
                     {cam.label || `Kamera ${cam.id.slice(0, 5)}...`}
@@ -686,15 +786,29 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
             <button
               onClick={() => startCameraScanner()}
               type="button"
-              disabled={!timeValidation.allowed}
+              disabled={!timeValidation.allowed || isStartingCamera}
               className={`font-bold px-4 py-2 rounded-xl transition flex items-center space-x-2 shadow-sm ${
-                timeValidation.allowed
+                timeValidation.allowed && !isStartingCamera
                   ? 'bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer'
                   : 'bg-slate-200 text-slate-400 cursor-not-allowed'
               }`}
             >
-              <i className={`fa-solid ${timeValidation.allowed ? 'fa-video' : 'fa-lock'}`}></i>
-              <span>{timeValidation.allowed ? 'Nyalakan Kamera' : 'Kamera Terkunci'}</span>
+              <i
+                className={`fa-solid ${
+                  !timeValidation.allowed
+                    ? 'fa-lock'
+                    : isStartingCamera
+                    ? 'fa-spinner animate-spin'
+                    : 'fa-video'
+                }`}
+              ></i>
+              <span>
+                {!timeValidation.allowed
+                  ? 'Kamera Terkunci'
+                  : isStartingCamera
+                  ? 'Membuka Kamera Utama...'
+                  : 'Nyalakan Kamera Utama'}
+              </span>
             </button>
           ) : (
             <button
@@ -737,11 +851,11 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
             <div
               id={scannerContainerId}
               className={`w-full max-w-[320px] rounded-2xl overflow-hidden bg-black aspect-square relative ${
-                !isScanning ? 'hidden' : 'block'
+                !isScanning && !isStartingCamera ? 'hidden' : 'block'
               }`}
             />
 
-            {!isScanning && (
+            {!isScanning && !isStartingCamera && (
               <div className="py-12 px-4 text-center space-y-3 z-10">
                 <div
                   className={`w-20 h-20 mx-auto rounded-3xl border flex items-center justify-center text-4xl shadow-inner ${
@@ -753,11 +867,11 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
                   <i className={`fa-solid ${timeValidation.allowed ? 'fa-camera' : 'fa-clock'}`}></i>
                 </div>
                 <h4 className="font-bold text-base text-slate-100">
-                  {timeValidation.allowed ? 'Kamera Sedang Tidak Aktif' : 'Presensi Belum / Sudah Ditutup'}
+                  {timeValidation.allowed ? 'Kamera Utama Siap Digunakan' : 'Presensi Belum / Sudah Ditutup'}
                 </h4>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto">
                   {timeValidation.allowed
-                    ? 'Klik tombol di bawah untuk menyalakan kamera laptop/smartphone dan arahkan kartu QR santri ke dalam kotak.'
+                    ? 'Klik tombol di bawah untuk menyalakan kamera utama (belakang) dan arahkan kartu QR santri ke dalam kotak.'
                     : timeValidation.message}
                 </p>
                 <button
@@ -771,7 +885,7 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
                   }`}
                 >
                   <i className={`fa-solid ${timeValidation.allowed ? 'fa-play' : 'fa-lock'}`}></i>
-                  <span>{timeValidation.allowed ? 'Aktifkan Pemindai Sekarang' : 'Di Luar Waktu Absen'}</span>
+                  <span>{timeValidation.allowed ? 'Aktifkan Kamera Utama' : 'Di Luar Waktu Absen'}</span>
                 </button>
               </div>
             )}
@@ -786,7 +900,11 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
             {isScanning && (
               <div className="mt-3 text-[11px] text-emerald-300 font-medium flex items-center space-x-1.5">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                <span>Kamera Aktif: Arahkan QR Code Kartu Santri ke Kotak</span>
+                <span>
+                  {selectedCameraId === 'MAIN_REAR'
+                    ? 'Kamera Utama Aktif: Arahkan QR Code Kartu Santri ke Kotak'
+                    : 'Kamera Aktif: Arahkan QR Code Kartu Santri ke Kotak'}
+                </span>
               </div>
             )}
           </div>

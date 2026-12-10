@@ -15,6 +15,11 @@ const port = process.env.PORT || 3000;
 
 app.use(express.json());
 
+// Google Search Console HTML file verification (served verbatim in dev & prod)
+app.get('/googleb7d3f7a3137d115c.html', (_req, res) => {
+  res.type('text/html').send('google-site-verification: googleb7d3f7a3137d115c.html');
+});
+
 // API route for Google Gemini 3.8 Flash proxy
 app.post('/api/gemini', async (req, res) => {
   try {
