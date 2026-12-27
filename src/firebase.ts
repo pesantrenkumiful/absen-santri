@@ -2,10 +2,13 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  EmailAuthProvider,
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  linkWithCredential,
+  updatePassword,
   setPersistence,
   inMemoryPersistence,
   signOut,
@@ -165,6 +168,27 @@ export async function createAuthAccountAsAdmin(
   } finally {
     await signOut(secAuth).catch(() => {});
   }
+}
+
+// Allows the currently signed-in Admin to attach or update a separate Firebase Auth password
+// (NOT their Google account password, and NEVER stored in Firestore).
+export async function setAdminAppPassword(newPassword: string): Promise<'linked' | 'updated'> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Silakan login terlebih dahulu sebagai Admin.');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('Password minimal 6 karakter.');
+  }
+
+  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
+  if (hasPasswordProvider) {
+    await updatePassword(user, newPassword);
+    return 'updated';
+  }
+  const credential = EmailAuthProvider.credential(user.email, newPassword);
+  await linkWithCredential(user, credential);
+  return 'linked';
 }
 
 // ============================================================

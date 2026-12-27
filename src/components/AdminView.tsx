@@ -17,7 +17,7 @@ import {
   AdminTab,
 } from '../types';
 import { generateRandomQrToken } from '../utils/qrToken';
-import { generateTemporaryPassword } from '../firebase';
+import { generateTemporaryPassword, setAdminAppPassword } from '../firebase';
 import {
   FORMAL_SMP_SANTRIWAN,
   FORMAL_MA_SANTRIWAN,
@@ -199,6 +199,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
     password: string;
     role: 'guru' | 'wali';
   } | null>(null);
+
+  // Admin Firebase Auth App-Password Setup State (never stored in Firestore)
+  const [adminAppPass, setAdminAppPass] = useState('');
+  const [adminAppPassConfirm, setAdminAppPassConfirm] = useState('');
+  const [showAdminAppPass, setShowAdminAppPass] = useState(false);
+  const [isSettingAdminPass, setIsSettingAdminPass] = useState(false);
 
   // CMS Form State
   const [cmsForm, setCmsForm] = useState<LandingCMS>({ ...cms });
@@ -465,6 +471,43 @@ export const AdminView: React.FC<AdminViewProps> = ({
       onShowToast('Info login disalin! Kirimkan ke yang bersangkutan.', 'success');
     } catch {
       onShowToast('Gagal menyalin otomatis. Salin manual dari layar.', 'warning');
+    }
+  };
+
+  const handleSaveAdminAppPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (adminAppPass.length < 6) {
+      onShowToast('Password minimal 6 karakter.', 'warning');
+      return;
+    }
+    if (adminAppPass !== adminAppPassConfirm) {
+      onShowToast('Konfirmasi password tidak cocok.', 'error');
+      return;
+    }
+    setIsSettingAdminPass(true);
+    try {
+      const mode = await setAdminAppPassword(adminAppPass);
+      setAdminAppPass('');
+      setAdminAppPassConfirm('');
+      onShowToast(
+        mode === 'linked'
+          ? 'Password aplikasi Admin berhasil ditautkan ke Firebase Authentication!'
+          : 'Password aplikasi Admin berhasil diperbarui di Firebase Authentication!',
+        'success'
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/requires-recent-login') {
+        onShowToast('Demi keamanan, silakan keluar lalu masuk kembali dengan Google sebelum mengatur password.', 'warning');
+      } else if (code === 'auth/operation-not-allowed') {
+        onShowToast('Aktifkan provider Email/Password di Firebase Console → Authentication → Sign-in method.', 'error');
+      } else if (code === 'auth/weak-password') {
+        onShowToast('Password terlalu lemah. Gunakan minimal 6 karakter.', 'warning');
+      } else {
+        onShowToast('Gagal menyimpan password aplikasi Admin.', 'error');
+      }
+    } finally {
+      setIsSettingAdminPass(false);
     }
   };
 
@@ -2469,6 +2512,66 @@ Maksimal 3-4 kalimat.`;
                 <span>{userProfiles.length} Akun</span>
               </div>
             </div>
+          </div>
+
+          {/* Atur Password Login Admin (Firebase Auth — terpisah dari password Google) */}
+          <div className="bg-white p-6 rounded-3xl border border-emerald-200/80 shadow-xs space-y-4">
+            <div className="border-b border-slate-100 pb-3">
+              <h4 className="font-bold text-slate-800 text-sm sm:text-base flex items-center gap-2">
+                <i className="fa-solid fa-key text-emerald-700"></i>
+                <span>Atur Password Login Admin (Opsional — Firebase Authentication)</span>
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Buat password khusus aplikasi yang <strong>berbeda dari password akun Google Anda</strong>, agar Anda bisa masuk melalui tab <strong>Email &amp; Sandi</strong> memakai email <strong>{currentAdminEmail}</strong>. Password disimpan terenkripsi oleh Firebase Auth (tidak pernah masuk ke Firestore).
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveAdminAppPassword(e)} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Password Aplikasi Baru:</label>
+                  <div className="relative">
+                    <input
+                      type={showAdminAppPass ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={adminAppPass}
+                      onChange={(e) => setAdminAppPass(e.target.value)}
+                      placeholder="Minimal 6 karakter..."
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setShowAdminAppPass((v) => !v)}
+                      className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <i className={`fa-solid ${showAdminAppPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ulangi Password Baru:</label>
+                  <input
+                    type={showAdminAppPass ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={adminAppPassConfirm}
+                    onChange={(e) => setAdminAppPassConfirm(e.target.value)}
+                    placeholder="Ketik ulang password..."
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={isSettingAdminPass}
+                className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 px-5 rounded-xl shadow transition flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <i className={`fa-solid ${isSettingAdminPass ? 'fa-spinner animate-spin' : 'fa-lock'}`}></i>
+                <span>{isSettingAdminPass ? 'Menyimpan...' : 'Simpan Password Aplikasi Admin'}</span>
+              </button>
+            </form>
           </div>
 
           {/* Assign Role Form */}

@@ -17,6 +17,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onAuthSuccess,
   onShowToast,
 }) => {
+  const [adminMethod, setAdminMethod] = useState<'google' | 'password'>('google');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -25,6 +26,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setAdminMethod('google');
       setEmail('');
       setPassword('');
       setShowPassword(false);
@@ -41,14 +43,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     if (role === 'admin') {
       return {
         title: 'Login Admin Pondok',
-        badge: 'Khusus Akun Google Administrator',
+        badge: 'Akun Google Resmi atau Email & Password',
         iconBg: 'bg-emerald-100 text-emerald-800',
         icon: 'fa-user-shield',
         btnBg: 'bg-emerald-800 hover:bg-emerald-900',
         accentRing: 'focus:ring-emerald-500',
         noticeBg: 'bg-emerald-50/80 border-emerald-200 text-emerald-900',
         noticeText:
-          'Login dengan Google hanya diperuntukkan bagi Admin Pondok yang telah terdaftar.',
+          adminMethod === 'google'
+            ? 'Password akun Google hanya dimasukkan di jendela resmi Google (bukan di formulir aplikasi ini).'
+            : 'Gunakan email resmi Admin & password aplikasi (Firebase Auth). Berbeda dari password akun Google Anda.',
       };
     }
     if (role === 'guru') {
@@ -86,7 +90,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       code === 'auth/wrong-password' ||
       code === 'auth/user-not-found'
     ) {
-      return 'Email atau kata sandi tidak sesuai. Pastikan akun sudah dibuat oleh Admin.';
+      return isAdminRole
+        ? 'Email atau password tidak sesuai. Jika belum pernah membuat password aplikasi, masuk lewat Google lalu atur di tab Akun Admin.'
+        : 'Email atau kata sandi tidak sesuai. Pastikan akun sudah dibuat oleh Admin.';
     }
     if (code === 'auth/invalid-email') {
       return 'Format email tidak valid.';
@@ -130,14 +136,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   const handleForgotPassword = async () => {
     if (!email.trim()) {
-      setErrorMsg('Masukkan email akun Anda terlebih dahulu untuk mengirim tautan reset kata sandi.');
+      setErrorMsg('Masukkan email akun Anda terlebih dahulu untuk mengirim tautan reset / atur kata sandi.');
       return;
     }
     setErrorMsg('');
     setIsLoading(true);
     try {
       await sendResetPassword(email);
-      onShowToast('Tautan reset kata sandi telah dikirim ke email tersebut.', 'success');
+      onShowToast('Tautan reset / atur password telah dikirim ke email tersebut.', 'success');
     } catch (err) {
       setErrorMsg(formatAuthError(err));
     } finally {
@@ -170,6 +176,40 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         <h3 className="text-lg font-bold text-slate-800 text-center">{meta.title}</h3>
         <p className="text-[11px] text-slate-500 text-center mb-4">{meta.badge}</p>
 
+        {/* Admin Auth Method Tabs (Google Official vs Firebase Email & Password) */}
+        {isAdminRole && (
+          <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl mb-4 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setAdminMethod('google');
+                setErrorMsg('');
+              }}
+              className={`py-1.5 rounded-lg transition cursor-pointer ${
+                adminMethod === 'google'
+                  ? 'bg-white text-emerald-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Google Resmi
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAdminMethod('password');
+                setErrorMsg('');
+              }}
+              className={`py-1.5 rounded-lg transition cursor-pointer ${
+                adminMethod === 'password'
+                  ? 'bg-white text-emerald-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              Email &amp; Sandi
+            </button>
+          </div>
+        )}
+
         {/* Security Notice */}
         <div className={`border rounded-2xl p-3 mb-4 text-[11px] space-y-1 ${meta.noticeBg}`}>
           <div className="flex items-center space-x-1.5 font-bold">
@@ -186,7 +226,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
         )}
 
-        {isAdminRole ? (
+        {isAdminRole && adminMethod === 'google' ? (
           <div className="space-y-3">
             <button
               type="button"
@@ -199,17 +239,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               ) : (
                 <i className="fa-brands fa-google text-base text-rose-500"></i>
               )}
-              <span>{isLoading ? 'Menghubungkan...' : 'Masuk Admin dengan Google'}</span>
+              <span>{isLoading ? 'Menghubungkan...' : 'Masuk dengan Akun Google Resmi'}</span>
             </button>
             <p className="text-[10.5px] text-slate-500 text-center leading-relaxed">
-              Setelah masuk sebagai Admin, Anda dapat membuat dan membagikan akun Email &amp; Kata Sandi untuk Guru dan Wali Santri.
+              Google akan meminta email dan password resmi Anda secara langsung di jendela aman milik Google (mendukung verifikasi 2 langkah).
             </p>
           </div>
         ) : (
           <form onSubmit={handleEmailLogin} className="space-y-3.5 text-xs" autoComplete="on">
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                Email Akun {role === 'guru' ? 'Guru' : 'Wali'} (dari Admin):
+                {isAdminRole
+                  ? 'Email Resmi Admin:'
+                  : `Email Akun ${role === 'guru' ? 'Guru' : 'Wali'} (dari Admin):`}
               </label>
               <div className="relative">
                 <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
@@ -219,7 +261,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                   type="email"
                   required
                   autoComplete="email"
-                  placeholder={role === 'guru' ? 'guru@sipondok.miful.id' : 'wali.202401@sipondok.miful.id'}
+                  placeholder={
+                    isAdminRole
+                      ? 'pesantrenku.miful@gmail.com'
+                      : role === 'guru'
+                      ? 'guru@sipondok.miful.id'
+                      : 'wali.202401@sipondok.miful.id'
+                  }
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className={`w-full bg-slate-50 border border-slate-300 rounded-xl py-2.5 pl-9 pr-3 text-slate-800 font-medium placeholder:text-slate-400 placeholder:font-normal focus:bg-white focus:outline-none focus:ring-2 ${meta.accentRing} transition`}
@@ -228,7 +276,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Kata Sandi:</label>
+              <label className="block font-semibold text-slate-700 mb-1">
+                {isAdminRole ? 'Password Aplikasi (Firebase Auth):' : 'Kata Sandi:'}
+              </label>
               <div className="relative">
                 <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
                   <i className="fa-solid fa-lock text-xs"></i>
@@ -260,7 +310,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 onClick={handleForgotPassword}
                 className="text-[11px] font-semibold text-slate-500 hover:text-emerald-700 cursor-pointer"
               >
-                Lupa kata sandi?
+                {isAdminRole ? 'Lupa / Atur password?' : 'Lupa kata sandi?'}
               </button>
             </div>
 
@@ -274,7 +324,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             </button>
 
             <p className="text-[10px] text-slate-400 text-center leading-relaxed">
-              Belum punya akun atau lupa sandi? Hubungi Admin Pondok untuk dibuatkan atau direset.
+              {isAdminRole
+                ? 'Jangan masukkan password akun Google asli di sini. Gunakan password khusus aplikasi (aktifkan Email/Password di Firebase Console).'
+                : 'Belum punya akun atau lupa sandi? Hubungi Admin Pondok untuk dibuatkan atau direset.'}
             </p>
           </form>
         )}
