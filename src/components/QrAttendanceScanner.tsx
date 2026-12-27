@@ -338,8 +338,8 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
   };
 
-  // Process decoded QR payload with strict TIME WINDOW + "HANYA 1 KALI PER SESI" rules
-  const handleDecodedQr = (rawText: string) => {
+  // Process decoded QR payload with strict TIME WINDOW + "HANYA 1 KALI PER SESI" + OPAQUE RANDOM TOKEN rules
+  const handleDecodedQr = (rawText: string, allowManualNis = false) => {
     if (isCooldownRef.current) return;
     isCooldownRef.current = true;
     setTimeout(() => {
@@ -389,54 +389,51 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
 
     let targetSantri: Santri | undefined;
+    const clean = rawText.trim();
 
-    // 1. Try JSON parsing
-    try {
-      const parsed = JSON.parse(rawText);
-      if (parsed && (parsed.id || parsed.nis)) {
-        targetSantri = currentSantris.find(
-          (s) => s.id === parsed.id || (parsed.nis && s.nis.trim() === String(parsed.nis).trim())
-        );
-      }
-    } catch {
-      // 2. Try raw NIS string or formatted text SIPONDOK:QR:ID:NIS
-      const clean = rawText.trim();
-      if (clean.startsWith('SIPONDOK')) {
-        const parts = clean.split(':');
-        const nisPart = parts[parts.length - 1];
-        const idPart = parts[parts.length - 2];
-        targetSantri = currentSantris.find(
-          (s) => s.nis === nisPart || (idPart && s.id === Number(idPart))
-        );
-      } else {
-        // Direct NIS match
-        targetSantri = currentSantris.find(
-          (s) => s.nis.trim() === clean || s.nama.toLowerCase() === clean.toLowerCase()
-        );
+    if (allowManualNis) {
+      // Manual form fallback (requires authenticated Guru/Admin inside portal)
+      targetSantri = currentSantris.find(
+        (s) => s.qrToken === clean || s.nis.trim() === clean
+      );
+    } else {
+      // Camera / uploaded QR image: strictly accept ONLY opaque random token (no NIS, name, or JSON)
+      if (clean.startsWith('SPK_')) {
+        targetSantri = currentSantris.find((s) => s.qrToken === clean);
       }
     }
 
     if (!targetSantri) {
       // Audio error
       playScanSound('error');
+      const isLegacyPayload = !allowManualNis && !clean.startsWith('SPK_');
       const errItem: ScanHistoryItem = {
         id: `${Date.now()}`,
         santriId: 0,
-        nama: 'Tidak Dikenali',
-        nis: rawText.slice(0, 20),
+        nama: isLegacyPayload ? 'Format QR Lama Ditolak' : 'Tidak Dikenali',
+        nis: isLegacyPayload ? 'KODE LAMA' : clean.slice(0, 12),
         kelas: '-',
         sesi: currentSesi,
         time: nowTime,
         status: 'ERROR',
-        message: 'QR Code tidak terdaftar di database santri pondok!',
+        message: isLegacyPayload
+          ? 'Kartu QR lama (berisi NIS/nama) ditolak. Cetak ulang kartu dengan kode acak baru.'
+          : 'Kode QR acak tidak terdaftar atau sudah diganti.',
       };
       setScanHistory((prev) => [errItem, ...prev.slice(0, 49)]);
       setLastScannedResult({
         status: 'ERROR',
-        message: `QR Code tidak cocok dengan data santri: "${rawText.slice(0, 30)}"`,
+        message: isLegacyPayload
+          ? 'Kartu QR lama yang berisi NIS/nama tidak lagi diterima demi keamanan. Silakan cetak ulang kartu QR dengan kode acak.'
+          : 'Kode QR acak tidak cocok dengan data santri aktif atau kartu telah diganti.',
         timestamp: nowTime,
       });
-      onShowToast('QR Code tidak dikenali sebagai santri pondok!', 'error');
+      onShowToast(
+        isLegacyPayload
+          ? 'Format QR lama ditolak. Gunakan kartu QR kode acak terbaru.'
+          : 'Kode QR acak tidak dikenali!',
+        'error'
+      );
       return;
     }
 
@@ -551,11 +548,11 @@ export const QrAttendanceScanner: React.FC<QrAttendanceScannerProps> = ({
     }
   };
 
-  // Manual NIS input submission fallback
+  // Manual NIS / token input submission fallback
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualInput.trim()) return;
-    handleDecodedQr(manualInput.trim());
+    handleDecodedQr(manualInput.trim(), true);
     setManualInput('');
   };
 

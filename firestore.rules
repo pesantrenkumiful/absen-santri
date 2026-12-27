@@ -2,53 +2,315 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Default deny for everything unless explicitly allowed below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================
+    // Core Helpers
+    // =========================================================
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    // Public CMS settings - anyone can read landing page CMS
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'pesantrenku.miful@gmail.com';
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function userData() {
+      return get(userDocPath()).data;
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (hasUserDoc() && userData().role == 'admin');
+    }
+
+    function isGuru() {
+      return hasUserDoc() && userData().role == 'guru' && userData().guruId is int;
+    }
+
+    function isWali() {
+      return hasUserDoc() && userData().role == 'wali' && userData().santriId is int;
+    }
+
+    function myGuruId() {
+      return userData().guruId;
+    }
+
+    function mySantriId() {
+      return userData().santriId;
+    }
+
+    function optStr(d, field, maxLen) {
+      return !(field in d) || (d[field] is string && d[field].size() <= maxLen);
+    }
+
+    // =========================================================
+    // Schema Validators (NO plaintext passwords allowed anywhere)
+    // =========================================================
+    function isValidCMS(d) {
+      return d.keys().hasOnly([
+          'namaPesantren', 'tagline', 'runningBanner', 'heroTitle', 'heroDesc',
+          'heroIconClass', 'heroImageUrl', 'visi', 'misi', 'alamat', 'telpWA',
+          'email', 'jadwalAbsen'
+        ])
+        && d.namaPesantren is string && d.namaPesantren.size() > 0 && d.namaPesantren.size() <= 160
+        && d.heroTitle is string && d.heroTitle.size() > 0 && d.heroTitle.size() <= 200
+        && d.visi is string && d.visi.size() <= 2000
+        && d.misi is string && d.misi.size() <= 3000
+        && optStr(d, 'tagline', 240)
+        && optStr(d, 'runningBanner', 400)
+        && optStr(d, 'heroDesc', 1500)
+        && optStr(d, 'heroIconClass', 100)
+        && optStr(d, 'heroImageUrl', 100000)
+        && optStr(d, 'alamat', 400)
+        && optStr(d, 'telpWA', 40)
+        && optStr(d, 'email', 160)
+        && (!('jadwalAbsen' in d) || d.jadwalAbsen is map);
+    }
+
+    function isValidUserProfile(d, userId) {
+      return d.keys().hasOnly([
+          'uid', 'email', 'role', 'displayName', 'guruId', 'santriId', 'updatedAt'
+        ])
+        && d.uid == userId
+        && d.email is string && d.email.size() > 3 && d.email.size() <= 160
+        && d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 120
+        && d.role in ['admin', 'guru', 'wali']
+        && d.updatedAt == request.time
+        && (d.role != 'guru' || (d.guruId is int && !('santriId' in d)))
+        && (d.role != 'wali' || (d.santriId is int && !('guruId' in d)))
+        && (d.role != 'admin' || (!('guruId' in d) && !('santriId' in d)));
+    }
+
+    function isValidSantri(d) {
+      return d.keys().hasOnly([
+          'id', 'nis', 'nama', 'kelas', 'kelasKedua', 'jk', 'wali',
+          'hp', 'qrToken', 'waliEmail', 'waliUid', 'foto'
+        ])
+        && d.id is int && d.id > 0
+        && d.nis is string && d.nis.size() > 0 && d.nis.size() <= 40
+        && d.nama is string && d.nama.size() > 0 && d.nama.size() <= 120
+        && d.kelas is string && d.kelas.size() > 0 && d.kelas.size() <= 80
+        && optStr(d, 'kelasKedua', 80)
+        && d.jk in ['Santriwan', 'Santriwati']
+        && d.wali is string && d.wali.size() <= 120
+        && optStr(d, 'hp', 30)
+        && d.qrToken is string && d.qrToken.matches('^SPK_[A-Za-z0-9]{16,48}$')
+        && optStr(d, 'waliEmail', 160)
+        && optStr(d, 'waliUid', 128)
+        && optStr(d, 'foto', 50000);
+    }
+
+    function isValidGuru(d) {
+      return d.keys().hasOnly([
+          'id', 'username', 'nama', 'mapel', 'telp', 'email', 'uid', 'assignedClasses'
+        ])
+        && d.id is int && d.id > 0
+        && d.username is string && d.username.size() > 0 && d.username.size() <= 60
+        && d.nama is string && d.nama.size() > 0 && d.nama.size() <= 120
+        && optStr(d, 'mapel', 160)
+        && optStr(d, 'telp', 30)
+        && optStr(d, 'email', 160)
+        && optStr(d, 'uid', 128)
+        && d.assignedClasses is list && d.assignedClasses.size() <= 30;
+    }
+
+    function isValidGuruDirectory(d) {
+      return d.keys().hasOnly(['id', 'nama', 'mapel', 'assignedClasses'])
+        && d.id is int && d.id > 0
+        && d.nama is string && d.nama.size() > 0 && d.nama.size() <= 120
+        && optStr(d, 'mapel', 160)
+        && (!('assignedClasses' in d) || (d.assignedClasses is list && d.assignedClasses.size() <= 30));
+    }
+
+    function isValidAbsensi(d) {
+      return d.keys().hasOnly([
+          'id', 'santriId', 'tanggal', 'sesi', 'status', 'waktuScan', 'metode'
+        ])
+        && d.id is int && d.id > 0
+        && d.santriId is int && d.santriId > 0
+        && d.tanggal is string && d.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('sesi' in d) || d.sesi in ['subuh', 'madrasah', 'sorogan'])
+        && d.status in ['H', 'S', 'I', 'A']
+        && (!('metode' in d) || d.metode in ['QR_SCAN', 'MANUAL'])
+        && optStr(d, 'waktuScan', 20);
+    }
+
+    function isValidPelanggaran(d) {
+      return d.keys().hasOnly([
+          'id', 'santriId', 'tanggal', 'pelanggaran', 'kategori', 'sanksi'
+        ])
+        && d.id is int && d.id > 0
+        && d.santriId is int && d.santriId > 0
+        && d.tanggal is string && d.tanggal.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && d.pelanggaran is string && d.pelanggaran.size() > 0 && d.pelanggaran.size() <= 500
+        && d.kategori in ['Ringan', 'Sedang', 'Berat']
+        && d.sanksi is string && d.sanksi.size() <= 1000;
+    }
+
+    function isValidMessage(d) {
+      return d.keys().hasOnly([
+          'id', 'santriId', 'senderRole', 'senderUid', 'senderId',
+          'recipientRole', 'recipientId', 'text', 'time',
+          'readByAdmin', 'readByGuru', 'readByWali'
+        ])
+        && d.id is int && d.id > 0
+        && d.santriId is int && d.santriId > 0
+        && d.senderRole in ['admin', 'guru', 'wali']
+        && d.senderUid is string && d.senderUid.size() > 0 && d.senderUid.size() <= 128
+        && d.senderId is int && d.senderId >= 0
+        && d.recipientRole in ['admin', 'guru', 'wali']
+        && d.recipientId is int && d.recipientId >= 0
+        && d.text is string && d.text.size() > 0 && d.text.size() <= 2000
+        && d.time is string && d.time.size() <= 30
+        && d.readByAdmin is bool
+        && d.readByGuru is bool
+        && d.readByWali is bool;
+    }
+
+    // =========================================================
+    // Collection Rules
+    // =========================================================
+
+    // Public CMS configuration (no list)
     match /settings/cms {
-      allow read, write: if true;
+      allow get: if true;
+      allow create, update: if isAdmin() && isValidCMS(incoming());
+      allow delete: if isAdmin();
     }
 
-    // Admin credentials setting
+    // Legacy plaintext adminCredentials document: locked permanently, Admin may delete during cleanup
     match /settings/adminCredentials {
-      allow read, write: if true;
+      allow read, create, update: if false;
+      allow delete: if isAdmin();
     }
 
-    // Catch-all settings documents
-    match /settings/{settingId} {
-      allow read, write: if true;
+    // Firebase Auth UID -> Role bindings
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && isAdmin() && isValidUserProfile(incoming(), userId);
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
-    // Santri collection - allow list and document get/write
+    // Santri records: Wali reads ONLY own child; Guru reads for attendance; Admin manages all
     match /santris/{santriId} {
-      allow read, write: if true;
+      allow get: if isValidId(santriId) && (
+        isAdmin() || isGuru() || (isWali() && existing().id == mySantriId())
+      );
+      allow list: if isAdmin() || isGuru() || (isWali() && existing().id == mySantriId());
+      allow create, update: if isValidId(santriId) && isAdmin() && isValidSantri(incoming());
+      allow delete: if isValidId(santriId) && isAdmin();
     }
 
-    // Guru collection - allow list and document get/write
+    // Guru records (contains contact info): Guru reads ONLY self; Admin manages all
     match /gurus/{guruId} {
-      allow read, write: if true;
+      allow get: if isValidId(guruId) && (
+        isAdmin() || (isGuru() && existing().id == myGuruId())
+      );
+      allow list: if isAdmin() || (isGuru() && existing().id == myGuruId());
+      allow create, update: if isValidId(guruId) && isAdmin() && isValidGuru(incoming());
+      allow delete: if isValidId(guruId) && isAdmin();
     }
 
-    // Absensi collection - allow list and document get/write
+    // Non-PII teacher directory for Wali chat recipient list
+    match /guruDirectory/{guruId} {
+      allow get: if isValidId(guruId) && (isAdmin() || isGuru() || isWali());
+      allow list: if isAdmin() || isGuru() || isWali();
+      allow create, update: if isValidId(guruId) && isAdmin() && isValidGuruDirectory(incoming());
+      allow delete: if isValidId(guruId) && isAdmin();
+    }
+
+    // Absensi records: Wali reads own child; Guru reads & creates ONCE (no overwrite/delete); Admin manages
     match /absensis/{absensiId} {
-      allow read, write: if true;
+      allow get: if isValidId(absensiId) && (
+        isAdmin() || isGuru() || (isWali() && existing().santriId == mySantriId())
+      );
+      allow list: if isAdmin() || isGuru() || (isWali() && existing().santriId == mySantriId());
+      allow create: if isValidId(absensiId)
+        && (isAdmin() || isGuru())
+        && isValidAbsensi(incoming())
+        && exists(/databases/$(database)/documents/santris/$(string(incoming().santriId)));
+      allow update: if isValidId(absensiId) && isAdmin() && isValidAbsensi(incoming());
+      allow delete: if isValidId(absensiId) && isAdmin();
     }
 
-    // Pelanggaran collection - allow list and document get/write
+    // Pelanggaran records: Wali reads own child; Guru reads & creates; Admin manages
     match /pelanggarans/{pelanggaranId} {
-      allow read, write: if true;
+      allow get: if isValidId(pelanggaranId) && (
+        isAdmin() || isGuru() || (isWali() && existing().santriId == mySantriId())
+      );
+      allow list: if isAdmin() || isGuru() || (isWali() && existing().santriId == mySantriId());
+      allow create: if isValidId(pelanggaranId)
+        && (isAdmin() || isGuru())
+        && isValidPelanggaran(incoming())
+        && exists(/databases/$(database)/documents/santris/$(string(incoming().santriId)));
+      allow update: if isValidId(pelanggaranId) && isAdmin() && isValidPelanggaran(incoming());
+      allow delete: if isValidId(pelanggaranId) && isAdmin();
     }
 
-    // Messages collection - allow list and document get/write
+    // Chat messages: strictly scoped per role & sender identity
     match /messages/{messageId} {
-      allow read, write: if true;
+      allow get: if isValidId(messageId) && (
+        isAdmin()
+        || (isGuru() && (
+          (existing().recipientRole == 'guru' && existing().recipientId == myGuruId())
+          || (existing().senderRole == 'guru' && existing().senderId == myGuruId())
+        ))
+        || (isWali() && existing().santriId == mySantriId())
+      );
+      allow list: if isAdmin()
+        || (isGuru() && (
+          (existing().recipientRole == 'guru' && existing().recipientId == myGuruId())
+          || (existing().senderRole == 'guru' && existing().senderId == myGuruId())
+        ))
+        || (isWali() && existing().santriId == mySantriId());
+      allow create: if isValidId(messageId)
+        && isValidMessage(incoming())
+        && incoming().senderUid == request.auth.uid
+        && (
+          (isAdmin() && incoming().senderRole == 'admin' && incoming().recipientRole == 'wali' && incoming().recipientId == incoming().santriId)
+          || (isGuru() && incoming().senderRole == 'guru' && incoming().senderId == myGuruId() && incoming().recipientRole == 'wali' && incoming().recipientId == incoming().santriId)
+          || (isWali() && incoming().senderRole == 'wali' && incoming().santriId == mySantriId() && incoming().senderId == mySantriId() && incoming().recipientRole in ['admin', 'guru'])
+        );
+      allow update: if isValidId(messageId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['readByAdmin']) && incoming().readByAdmin is bool)
+        || (isGuru() && existing().recipientRole == 'guru' && existing().recipientId == myGuruId() && incoming().diff(existing()).affectedKeys().hasOnly(['readByGuru']) && incoming().readByGuru is bool)
+        || (isWali() && existing().santriId == mySantriId() && incoming().diff(existing()).affectedKeys().hasOnly(['readByWali']) && incoming().readByWali is bool)
+      );
+      allow delete: if isValidId(messageId) && isAdmin();
     }
 
-    // Test connection document for verifying Firestore connectivity on boot
-    match /test/{testId} {
-      allow read, write: if true;
+    // Read-only boot connection probe (non-PII)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
     }
   }
 }

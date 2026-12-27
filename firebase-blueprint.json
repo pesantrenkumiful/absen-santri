@@ -2,7 +2,7 @@
   "entities": {
     "LandingCMS": {
       "title": "LandingCMS",
-      "description": "Configuration for landing page and pesantren identity",
+      "description": "Public configuration for landing page, pesantren identity, and attendance time windows",
       "type": "object",
       "properties": {
         "namaPesantren": { "type": "string" },
@@ -21,20 +21,24 @@
       },
       "required": ["namaPesantren", "heroTitle", "visi", "misi"]
     },
-    "AdminCredentials": {
-      "title": "AdminCredentials",
-      "description": "Administrator login credentials and identity",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Firebase Authentication UID to application role binding (RBAC)",
       "type": "object",
       "properties": {
-        "username": { "type": "string" },
-        "pass": { "type": "string" },
-        "name": { "type": "string" }
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "guru", "wali"] },
+        "displayName": { "type": "string" },
+        "guruId": { "type": "number" },
+        "santriId": { "type": "number" },
+        "updatedAt": { "type": "string" }
       },
-      "required": ["username", "pass", "name"]
+      "required": ["uid", "email", "role", "displayName", "updatedAt"]
     },
     "Santri": {
       "title": "Santri",
-      "description": "Santri student profile and wali credentials",
+      "description": "Santri student profile with random opaque QR token and optional linked wali Firebase Auth identity (no passwords)",
       "type": "object",
       "properties": {
         "id": { "type": "number" },
@@ -45,31 +49,44 @@
         "jk": { "type": "string" },
         "wali": { "type": "string" },
         "hp": { "type": "string" },
-        "passWali": { "type": "string" },
+        "qrToken": { "type": "string" },
+        "waliEmail": { "type": "string" },
+        "waliUid": { "type": "string" },
         "foto": { "type": "string" }
       },
-      "required": ["id", "nis", "nama", "kelas", "jk", "wali", "passWali"]
+      "required": ["id", "nis", "nama", "kelas", "jk", "wali", "qrToken"]
     },
     "Guru": {
       "title": "Guru",
-      "description": "Guru/Ustadz teacher profile and credentials",
+      "description": "Teacher profile and class allocation linked to Firebase Auth UID (no passwords)",
       "type": "object",
       "properties": {
         "id": { "type": "number" },
         "username": { "type": "string" },
-        "pass": { "type": "string" },
         "nama": { "type": "string" },
         "mapel": { "type": "string" },
         "telp": { "type": "string" },
-        "assignedClasses": {
-          "type": "array"
-        }
+        "email": { "type": "string" },
+        "uid": { "type": "string" },
+        "assignedClasses": { "type": "array" }
       },
-      "required": ["id", "username", "pass", "nama"]
+      "required": ["id", "username", "nama"]
+    },
+    "GuruDirectoryEntry": {
+      "title": "GuruDirectoryEntry",
+      "description": "Non-PII teacher directory entry mirrored for Wali chat recipient selection",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "nama": { "type": "string" },
+        "mapel": { "type": "string" },
+        "assignedClasses": { "type": "array" }
+      },
+      "required": ["id", "nama"]
     },
     "AbsensiRecord": {
       "title": "AbsensiRecord",
-      "description": "Daily 3-session attendance status record for a santri (subuh, madrasah, sorogan)",
+      "description": "Daily 3-session attendance status record (immutable for Guru once created)",
       "type": "object",
       "properties": {
         "id": { "type": "number" },
@@ -98,12 +115,14 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Direct communication message between wali and admin/guru",
+      "description": "Scoped direct communication message between Wali and Admin/Guru",
       "type": "object",
       "properties": {
         "id": { "type": "number" },
         "santriId": { "type": "number" },
         "senderRole": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderId": { "type": "number" },
         "recipientRole": { "type": "string" },
         "recipientId": { "type": "number" },
         "text": { "type": "string" },
@@ -112,33 +131,41 @@
         "readByGuru": { "type": "boolean" },
         "readByWali": { "type": "boolean" }
       },
-      "required": ["id", "santriId", "senderRole", "recipientRole", "text"]
+      "required": ["id", "santriId", "senderRole", "senderUid", "recipientRole", "recipientId", "text"]
     }
   },
   "firestore": {
-    "/settings/{settingId}": {
+    "/settings/cms": {
       "schema": { "$ref": "#/entities/LandingCMS" },
-      "description": "System settings such as CMS landing page configuration and admin credentials"
+      "description": "Public CMS settings; writable by Admin only"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Firebase Auth UID role bindings; Admin manages, owner reads self"
     },
     "/santris/{santriId}": {
       "schema": { "$ref": "#/entities/Santri" },
-      "description": "Santri directory and wali credentials"
+      "description": "Santri directory; Wali reads own child only, Guru reads for attendance, Admin manages"
     },
     "/gurus/{guruId}": {
       "schema": { "$ref": "#/entities/Guru" },
-      "description": "Teacher accounts and class assignments"
+      "description": "Teacher profiles with contact info; Guru reads own profile, Admin manages"
+    },
+    "/guruDirectory/{guruId}": {
+      "schema": { "$ref": "#/entities/GuruDirectoryEntry" },
+      "description": "Non-PII teacher list for Wali chat; Admin manages"
     },
     "/absensis/{absensiId}": {
       "schema": { "$ref": "#/entities/AbsensiRecord" },
-      "description": "Daily attendance logs"
+      "description": "Daily attendance logs; Wali reads own child, Guru reads and creates once, Admin manages"
     },
     "/pelanggarans/{pelanggaranId}": {
       "schema": { "$ref": "#/entities/PelanggaranRecord" },
-      "description": "Disciplinary records"
+      "description": "Disciplinary records; Wali reads own child, Guru reads and creates, Admin manages"
     },
     "/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Chat messages between guardians and teachers/admin"
+      "description": "Scoped chat messages; Wali own child, Guru own threads, Admin manages"
     }
   }
 }

@@ -14,6 +14,7 @@ interface PrintableQRCardsProps {
   cms: LandingCMS;
   santris: Santri[];
   initialSelectedSantriId?: number | null;
+  onRegenerateQr?: (santriId: number) => void;
   onClose: () => void;
 }
 
@@ -21,6 +22,7 @@ export const PrintableQRCards: React.FC<PrintableQRCardsProps> = ({
   cms,
   santris,
   initialSelectedSantriId = null,
+  onRegenerateQr,
   onClose,
 }) => {
   const [filterClass, setFilterClass] = useState<string>('ALL');
@@ -51,14 +53,9 @@ export const PrintableQRCards: React.FC<PrintableQRCardsProps> = ({
       const map: Record<number, string> = {};
       for (const s of santris) {
         try {
-          // Standardized payload format recognized by scanner
-          const payload = JSON.stringify({
-            type: 'SIPONDOK_SANTRI',
-            id: s.id,
-            nis: s.nis,
-            nama: s.nama,
-            kelas: s.kelas,
-          });
+          // Security: Encode ONLY the opaque random token inside the QR code (zero NIS, name, ID, or class)
+          const payload = s.qrToken;
+          if (!payload) continue;
           const url = await QRCode.toDataURL(payload, {
             width: 280,
             margin: 1,
@@ -292,7 +289,7 @@ export const PrintableQRCards: React.FC<PrintableQRCardsProps> = ({
                         </div>
                       )}
                       <div className="absolute bottom-1 bg-white/95 backdrop-blur-xs px-2 py-0.5 rounded text-[9px] font-mono font-bold text-slate-700 shadow-xs border border-slate-200">
-                        NIS: {s.nis}
+                        KODE: ••••{(s.qrToken || '').slice(-6)}
                       </div>
                     </div>
 
@@ -331,8 +328,19 @@ export const PrintableQRCards: React.FC<PrintableQRCardsProps> = ({
                       Pindai QR ini pada sistem Guru untuk mencatat presensi halaqah harian.
                     </p>
                     <div className="mt-1 flex items-center justify-center space-x-1.5 text-[8px] font-mono text-slate-400 tracking-wider">
-                      <span>VERIFIED • SIPONDOK • QR-{s.id}-{s.nis}</span>
+                      <span>VERIFIED • SIPONDOK • KODE ACAK AMAN</span>
                     </div>
+                    {onRegenerateQr && (
+                      <button
+                        type="button"
+                        onClick={() => onRegenerateQr(s.id)}
+                        className="no-print mt-1.5 text-[10px] font-semibold text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-0.5 rounded-lg transition cursor-pointer"
+                        title="Buat kode QR acak baru (kartu lama otomatis tidak berlaku)"
+                      >
+                        <i className="fa-solid fa-rotate mr-1"></i>
+                        Acak Ulang Kode QR
+                      </button>
+                    )}
                   </div>
                 </div>
               );

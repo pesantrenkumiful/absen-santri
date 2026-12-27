@@ -8,12 +8,16 @@ import {
   ChatMessage,
   TingkatKelas,
   Gender,
-  AdminCredentials,
+  RoleType,
+  UserProfile,
   SesiAbsen,
   SESI_ABSEN_CONFIG,
   ALL_SESI_ABSEN,
   DEFAULT_JADWAL_ABSEN,
+  AdminTab,
 } from '../types';
+import { generateRandomQrToken } from '../utils/qrToken';
+import { generateTemporaryPassword } from '../firebase';
 import {
   FORMAL_SMP_SANTRIWAN,
   FORMAL_MA_SANTRIWAN,
@@ -44,10 +48,21 @@ interface AdminViewProps {
   onAddGuru: (g: Omit<Guru, 'id'>) => void;
   onEditGuru: (g: Guru) => void;
   onDeleteGuru: (id: number) => void;
-  onResetWaliPass: (santriId: number, newPass: string) => void;
-  onUpdateWaliAccount?: (santriId: number, newNis: string, newPass: string) => boolean;
-  adminCredentials: AdminCredentials;
-  onUpdateAdminCredentials: (creds: AdminCredentials) => void;
+  userProfiles: UserProfile[];
+  onSaveUserProfile: (profile: Omit<UserProfile, 'updatedAt'>) => Promise<void>;
+  onDeleteUserProfile: (uid: string) => Promise<void>;
+  onProvisionAuthAccount: (params: {
+    role: 'guru' | 'wali';
+    targetId: number;
+    displayName: string;
+    email: string;
+    initialPassword: string;
+  }) => Promise<{ uid: string; email: string }>;
+  onRegenerateQrToken: (santriId: number) => void;
+  onCleanupLegacyPasswords: () => Promise<void>;
+  onSeedDemoData?: () => Promise<void>;
+  currentAdminEmail: string;
+  currentAdminName: string;
   absensis: AbsensiRecord[];
   pelanggarans: PelanggaranRecord[];
   onDeletePelanggaran: (id: number) => void;
@@ -56,6 +71,8 @@ interface AdminViewProps {
   onMarkMessagesRead: (santriId: number) => void;
   onShowToast: (msg: string, type: 'info' | 'success' | 'error' | 'warning') => void;
   onConfirm: (title: string, message: string, cb: () => void) => void;
+  activeTab?: AdminTab;
+  onTabChange?: (tab: AdminTab) => void;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -69,10 +86,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onAddGuru,
   onEditGuru,
   onDeleteGuru,
-  onResetWaliPass,
-  onUpdateWaliAccount,
-  adminCredentials,
-  onUpdateAdminCredentials,
+  userProfiles,
+  onSaveUserProfile,
+  onDeleteUserProfile,
+  onProvisionAuthAccount,
+  onRegenerateQrToken,
+  onCleanupLegacyPasswords,
+  onSeedDemoData,
+  currentAdminEmail,
+  currentAdminName,
   absensis,
   pelanggarans,
   onDeletePelanggaran,
@@ -81,9 +103,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
   onMarkMessagesRead,
   onShowToast,
   onConfirm,
+  activeTab: controlledTab,
+  onTabChange,
 }) => {
-  type AdminTab = 'santri' | 'cms' | 'guru' | 'wali' | 'pelanggaran' | 'rekap' | 'chat' | 'laporan' | 'akun_admin';
-  const [activeTab, setActiveTab] = useState<AdminTab>('santri');
+  const [internalTab, setInternalTab] = useState<AdminTab>('santri');
+  const activeTab: AdminTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: AdminTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
 
   // Filter states
   const [filterGender, setFilterGender] = useState<string>('ALL');
@@ -112,64 +140,65 @@ export const AdminView: React.FC<AdminViewProps> = ({
     hp: '',
   });
 
-  // Guru Modal State
+  // Guru Modal State (Firebase Auth email/UID, ZERO plaintext password)
   const [isGuruModalOpen, setIsGuruModalOpen] = useState(false);
   const [editingGuru, setEditingGuru] = useState<Guru | null>(null);
   const [guruForm, setGuruForm] = useState({
     nama: '',
     username: '',
-    pass: 'guru123',
+    email: '',
+    uid: '',
     mapel: '',
     telp: '',
     assignedClasses: [] as TingkatKelas[],
   });
 
-  // Reset Wali Password Modal State
+  // Link Wali Firebase Auth Modal State
   const [isResetWaliModalOpen, setIsResetWaliModalOpen] = useState(false);
   const [selectedWaliSantri, setSelectedWaliSantri] = useState<Santri | null>(null);
   const [editWaliNis, setEditWaliNis] = useState('');
-  const [newWaliPassword, setNewWaliPassword] = useState('');
+  const [editWaliEmail, setEditWaliEmail] = useState('');
+  const [editWaliUid, setEditWaliUid] = useState('');
 
-  // Password privacy states
-  const [visibleWaliPasswords, setVisibleWaliPasswords] = useState<Record<number, boolean>>({});
-  const [visibleGuruPasswords, setVisibleGuruPasswords] = useState<Record<number, boolean>>({});
-  const [showGuruPass, setShowGuruPass] = useState(false);
-  const [showResetWaliPass, setShowResetWaliPass] = useState(false);
-
-  const toggleWaliPasswordVisibility = (santriId: number) => {
-    setVisibleWaliPasswords((prev) => ({
-      ...prev,
-      [santriId]: !prev[santriId],
-    }));
-  };
-
-  const toggleGuruPasswordVisibility = (guruId: number) => {
-    setVisibleGuruPasswords((prev) => ({
-      ...prev,
-      [guruId]: !prev[guruId],
-    }));
-  };
-
-  // Admin Account Credentials Form State
-  const [adminForm, setAdminForm] = useState({
-    name: adminCredentials.name,
-    username: adminCredentials.username,
-    currentPass: '',
-    newPass: '',
-    confirmPass: '',
+  // Firebase Auth Role Assignment Form State
+  const [roleForm, setRoleForm] = useState<{
+    uid: string;
+    email: string;
+    displayName: string;
+    role: RoleType;
+    guruId: number;
+    santriId: number;
+  }>({
+    uid: '',
+    email: '',
+    displayName: '',
+    role: 'wali',
+    guruId: 0,
+    santriId: 0,
   });
-  const [showAdminCurrentPass, setShowAdminCurrentPass] = useState(false);
-  const [showAdminNewPass, setShowAdminNewPass] = useState(false);
-  const [showAdminConfirmPass, setShowAdminConfirmPass] = useState(false);
+  const [isSavingRole, setIsSavingRole] = useState(false);
+  const [isCleaningLegacy, setIsCleaningLegacy] = useState(false);
+  const [isSeedingDemo, setIsSeedingDemo] = useState(false);
 
-  // Sync admin form if external props change
-  React.useEffect(() => {
-    setAdminForm((prev) => ({
-      ...prev,
-      name: adminCredentials.name,
-      username: adminCredentials.username,
-    }));
-  }, [adminCredentials]);
+  // Admin Provision Guru/Wali Firebase Auth Account Modal State
+  const [provisionTarget, setProvisionTarget] = useState<{
+    role: 'guru' | 'wali';
+    targetId: number;
+    label: string;
+    displayName: string;
+    suggestedEmail: string;
+  } | null>(null);
+  const [provisionEmail, setProvisionEmail] = useState('');
+  const [provisionPassword, setProvisionPassword] = useState('');
+  const [showProvisionPassword, setShowProvisionPassword] = useState(true);
+  const [isProvisioning, setIsProvisioning] = useState(false);
+  const [provisionError, setProvisionError] = useState('');
+  const [createdCredential, setCreatedCredential] = useState<{
+    label: string;
+    email: string;
+    password: string;
+    role: 'guru' | 'wali';
+  } | null>(null);
 
   // CMS Form State
   const [cmsForm, setCmsForm] = useState<LandingCMS>({ ...cms });
@@ -271,9 +300,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         kelasKedua: cleanedKelasKedua,
         wali: santriForm.wali,
         hp: santriForm.hp,
-        passWali: 'wali123',
+        qrToken: generateRandomQrToken(),
       });
-      onShowToast(`Santri ${santriForm.nama} berhasil ditambahkan!`, 'success');
+      onShowToast(`Santri ${santriForm.nama} berhasil ditambahkan dengan kode QR acak!`, 'success');
     }
     setIsSantriModalOpen(false);
   };
@@ -284,12 +313,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setGuruForm({
       nama: '',
       username: `guru${gurus.length + 1}`,
-      pass: '',
+      email: '',
+      uid: '',
       mapel: '',
       telp: '',
       assignedClasses: [],
     });
-    setShowGuruPass(false);
     setIsGuruModalOpen(true);
   };
 
@@ -298,12 +327,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setGuruForm({
       nama: g.nama,
       username: g.username,
-      pass: g.pass,
+      email: g.email || '',
+      uid: g.uid || '',
       mapel: g.mapel,
       telp: g.telp,
       assignedClasses: [...g.assignedClasses],
     });
-    setShowGuruPass(false);
     setIsGuruModalOpen(true);
   };
 
@@ -319,85 +348,224 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleSubmitGuru = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedGuru: Omit<Guru, 'id'> = {
+      nama: guruForm.nama.trim(),
+      username: guruForm.username.trim(),
+      mapel: guruForm.mapel.trim(),
+      telp: guruForm.telp.trim(),
+      assignedClasses: guruForm.assignedClasses,
+      ...(guruForm.email.trim() ? { email: guruForm.email.trim().toLowerCase() } : {}),
+      ...(guruForm.uid.trim() ? { uid: guruForm.uid.trim() } : {}),
+    };
     if (editingGuru) {
       onEditGuru({
         ...editingGuru,
-        ...guruForm,
+        ...cleanedGuru,
       });
-      onShowToast(`Data akun ${guruForm.nama} berhasil diperbarui!`, 'success');
+      if (cleanedGuru.uid && cleanedGuru.email) {
+        void onSaveUserProfile({
+          uid: cleanedGuru.uid,
+          email: cleanedGuru.email,
+          displayName: cleanedGuru.nama,
+          role: 'guru',
+          guruId: editingGuru.id,
+        });
+      }
+      onShowToast(`Data guru ${cleanedGuru.nama} berhasil diperbarui!`, 'success');
     } else {
-      onAddGuru({
-        ...guruForm,
-      });
-      onShowToast(`Akun ustadz/guru ${guruForm.nama} berhasil dibuat!`, 'success');
+      onAddGuru(cleanedGuru);
+      onShowToast(`Data ustadz/guru ${cleanedGuru.nama} berhasil ditambahkan! Hubungkan UID di tab Akun Admin.`, 'success');
     }
     setIsGuruModalOpen(false);
   };
 
-  // Open Reset Wali modal
+  const handleOpenProvisionGuru = (g: Guru) => {
+    const slug = (g.username || `guru${g.id}`).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const suggested = g.email || `${slug}@sipondok.miful.id`;
+    setProvisionTarget({
+      role: 'guru',
+      targetId: g.id,
+      label: `Guru: ${g.nama}`,
+      displayName: g.nama,
+      suggestedEmail: suggested,
+    });
+    setProvisionEmail(suggested);
+    setProvisionPassword(generateTemporaryPassword(10));
+    setShowProvisionPassword(true);
+    setProvisionError('');
+    setCreatedCredential(null);
+  };
+
+  const handleOpenProvisionWali = (s: Santri) => {
+    const slug = (s.nis || String(s.id)).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const suggested = s.waliEmail || `wali.${slug}@sipondok.miful.id`;
+    setProvisionTarget({
+      role: 'wali',
+      targetId: s.id,
+      label: `Wali dari ${s.nama} (${s.nis})`,
+      displayName: `Wali dari ${s.nama}`,
+      suggestedEmail: suggested,
+    });
+    setProvisionEmail(suggested);
+    setProvisionPassword(generateTemporaryPassword(10));
+    setShowProvisionPassword(true);
+    setProvisionError('');
+    setCreatedCredential(null);
+  };
+
+  const handleSubmitProvision = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!provisionTarget) return;
+    const cleanEmail = provisionEmail.trim().toLowerCase();
+    const cleanPass = provisionPassword;
+    if (!cleanEmail || cleanPass.length < 6) {
+      setProvisionError('Email wajib diisi dan kata sandi minimal 6 karakter.');
+      return;
+    }
+
+    setProvisionError('');
+    setIsProvisioning(true);
+    try {
+      const created = await onProvisionAuthAccount({
+        role: provisionTarget.role,
+        targetId: provisionTarget.targetId,
+        displayName: provisionTarget.displayName,
+        email: cleanEmail,
+        initialPassword: cleanPass,
+      });
+      setCreatedCredential({
+        label: provisionTarget.label,
+        email: created.email,
+        password: cleanPass,
+        role: provisionTarget.role,
+      });
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/email-already-in-use') {
+        setProvisionError('Email tersebut sudah terdaftar di Firebase Auth. Gunakan email lain atau tautkan UID secara manual.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setProvisionError('Aktifkan provider Email/Password terlebih dahulu di Firebase Console → Authentication → Sign-in method.');
+      } else if (code === 'auth/invalid-email') {
+        setProvisionError('Format email tidak valid.');
+      } else if (code === 'auth/weak-password') {
+        setProvisionError('Kata sandi terlalu lemah. Minimal 6 karakter.');
+      } else {
+        setProvisionError('Gagal membuat akun Firebase Auth. Periksa koneksi dan pengaturan Sign-in method.');
+      }
+    } finally {
+      setIsProvisioning(false);
+    }
+  };
+
+  const handleCopyCreatedCredential = async () => {
+    if (!createdCredential) return;
+    const text = `Akun Portal ${createdCredential.role === 'guru' ? 'Guru' : 'Wali Santri'} - SIPONDOK\n${createdCredential.label}\nEmail: ${createdCredential.email}\nKata Sandi: ${createdCredential.password}\n\n(Mohon simpan & jaga kerahasiaan akun ini)`;
+    try {
+      await navigator.clipboard.writeText(text);
+      onShowToast('Info login disalin! Kirimkan ke yang bersangkutan.', 'success');
+    } catch {
+      onShowToast('Gagal menyalin otomatis. Salin manual dari layar.', 'warning');
+    }
+  };
+
+  // Open Link Wali Firebase Auth modal
   const handleOpenResetWali = (s: Santri) => {
     setSelectedWaliSantri(s);
     setEditWaliNis(s.nis);
-    setNewWaliPassword(s.passWali);
-    setShowResetWaliPass(false);
+    setEditWaliEmail(s.waliEmail || '');
+    setEditWaliUid(s.waliUid || '');
     setIsResetWaliModalOpen(true);
   };
 
-  const handleSubmitResetWali = (e: React.FormEvent) => {
+  const handleSubmitResetWali = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWaliSantri) return;
-    if (onUpdateWaliAccount) {
-      const ok = onUpdateWaliAccount(selectedWaliSantri.id, editWaliNis, newWaliPassword);
-      if (ok) setIsResetWaliModalOpen(false);
-    } else {
-      onResetWaliPass(selectedWaliSantri.id, newWaliPassword.trim());
-      onShowToast(`Password Wali Santri ${selectedWaliSantri.nama} berhasil direset!`, 'success');
-      setIsResetWaliModalOpen(false);
+    const trimmedNis = editWaliNis.trim();
+    const trimmedEmail = editWaliEmail.trim().toLowerCase();
+    const trimmedUid = editWaliUid.trim();
+
+    if (!trimmedNis) {
+      onShowToast('NIS tidak boleh kosong!', 'warning');
+      return;
     }
+    const duplicate = santris.some(
+      (s) => s.id !== selectedWaliSantri.id && s.nis.toLowerCase() === trimmedNis.toLowerCase()
+    );
+    if (duplicate) {
+      onShowToast(`NIS "${trimmedNis}" sudah digunakan oleh santri lain!`, 'error');
+      return;
+    }
+
+    const updated: Santri = {
+      ...selectedWaliSantri,
+      nis: trimmedNis,
+    };
+    if (trimmedEmail) updated.waliEmail = trimmedEmail;
+    else delete updated.waliEmail;
+    if (trimmedUid) updated.waliUid = trimmedUid;
+    else delete updated.waliUid;
+
+    onEditSantri(updated);
+
+    if (trimmedUid && trimmedEmail) {
+      await onSaveUserProfile({
+        uid: trimmedUid,
+        email: trimmedEmail,
+        displayName: `Wali dari ${selectedWaliSantri.nama}`,
+        role: 'wali',
+        santriId: selectedWaliSantri.id,
+      });
+    }
+
+    onShowToast(`Tautan akun Wali Santri ${selectedWaliSantri.nama} berhasil disimpan!`, 'success');
+    setIsResetWaliModalOpen(false);
   };
 
-  // Handler for Admin Credentials Update
-  const handleSaveAdminCredentials = (e: React.FormEvent) => {
+  const handleSaveRoleBinding = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminForm.username.trim()) {
-      onShowToast('Username Admin tidak boleh kosong!', 'warning');
+    const uid = roleForm.uid.trim();
+    const email = roleForm.email.trim().toLowerCase();
+    const displayName = roleForm.displayName.trim() || email;
+
+    if (!uid || !email) {
+      onShowToast('UID Firebase dan Email wajib diisi!', 'warning');
       return;
     }
-    // Verify current password
-    if (adminForm.currentPass !== adminCredentials.pass) {
-      onShowToast('Kata sandi saat ini salah! Verifikasi keamanan gagal.', 'error');
+    if (!/^[a-zA-Z0-9_-]{6,128}$/.test(uid)) {
+      onShowToast('Format UID tidak valid (hanya huruf, angka, _ atau -).', 'error');
       return;
     }
-    if (adminForm.newPass) {
-      if (adminForm.newPass.length < 6) {
-        onShowToast('Kata sandi baru minimal 6 karakter demi keamanan!', 'warning');
-        return;
-      }
-      if (adminForm.newPass !== adminForm.confirmPass) {
-        onShowToast('Konfirmasi kata sandi baru tidak cocok!', 'error');
-        return;
-      }
+    if (roleForm.role === 'guru' && !roleForm.guruId) {
+      onShowToast('Pilih profil guru yang akan dihubungkan!', 'warning');
+      return;
+    }
+    if (roleForm.role === 'wali' && !roleForm.santriId) {
+      onShowToast('Pilih santri yang akan dihubungkan ke akun wali!', 'warning');
+      return;
     }
 
-    onConfirm(
-      'Konfirmasi Perubahan Akun Admin',
-      `Yakin menyimpan perubahan akun admin (Username: "${adminForm.username.trim()}"${
-        adminForm.newPass ? ' dan kata sandi baru' : ''
-      })?`,
-      () => {
-        onUpdateAdminCredentials({
-          name: adminForm.name.trim() || 'Administrator Utama',
-          username: adminForm.username.trim(),
-          pass: adminForm.newPass ? adminForm.newPass.trim() : adminCredentials.pass,
-        });
-        setAdminForm((prev) => ({
-          ...prev,
-          currentPass: '',
-          newPass: '',
-          confirmPass: '',
-        }));
+    setIsSavingRole(true);
+    try {
+      await onSaveUserProfile({
+        uid,
+        email,
+        displayName,
+        role: roleForm.role,
+        ...(roleForm.role === 'guru' ? { guruId: roleForm.guruId } : {}),
+        ...(roleForm.role === 'wali' ? { santriId: roleForm.santriId } : {}),
+      });
+      if (roleForm.role === 'guru') {
+        const g = gurus.find((item) => item.id === roleForm.guruId);
+        if (g) onEditGuru({ ...g, email, uid });
       }
-    );
+      if (roleForm.role === 'wali') {
+        const s = santris.find((item) => item.id === roleForm.santriId);
+        if (s) onEditSantri({ ...s, waliEmail: email, waliUid: uid });
+      }
+      setRoleForm({ uid: '', email: '', displayName: '', role: 'wali', guruId: 0, santriId: 0 });
+    } finally {
+      setIsSavingRole(false);
+    }
   };
 
   // Chat handlers
@@ -519,6 +687,7 @@ Maksimal 3-4 kalimat.`;
         cms={cms}
         santris={santris}
         initialSelectedSantriId={selectedQrSantriId}
+        onRegenerateQr={onRegenerateQrToken}
         onClose={() => {
           setIsPrintingQr(false);
           setSelectedQrSantriId(null);
@@ -527,10 +696,22 @@ Maksimal 3-4 kalimat.`;
     );
   }
 
+  const adminTabMeta: Record<AdminTab, { label: string; icon: string }> = {
+    santri: { label: 'Data Santri', icon: 'fa-solid fa-graduation-cap' },
+    cms: { label: 'Tampilan Depan', icon: 'fa-solid fa-sliders' },
+    guru: { label: 'Akun Guru', icon: 'fa-solid fa-chalkboard-user' },
+    wali: { label: 'Akun Wali', icon: 'fa-solid fa-users' },
+    pelanggaran: { label: 'Pelanggaran', icon: 'fa-solid fa-triangle-exclamation' },
+    rekap: { label: 'Rekap Absen', icon: 'fa-solid fa-clipboard-check' },
+    chat: { label: 'Pesan Wali', icon: 'fa-solid fa-comments' },
+    laporan: { label: 'Cetak PDF + AI', icon: 'fa-solid fa-file-pdf' },
+    akun_admin: { label: 'Akun Admin', icon: 'fa-solid fa-user-gear' },
+  };
+
   return (
     <div className="space-y-6">
-      {/* Navigation Tabs Admin */}
-      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 flex flex-wrap gap-1 text-xs sm:text-sm">
+      {/* Navigation Tabs Admin (Synced with Header Hamburger Menu) */}
+      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 hidden md:flex flex-wrap gap-1 text-xs sm:text-sm">
         <button
           onClick={() => setActiveTab('santri')}
           type="button"
@@ -652,6 +833,25 @@ Maksimal 3-4 kalimat.`;
           <i className="fa-solid fa-user-gear text-[11px] text-amber-400"></i>
           <span>Akun Admin</span>
         </button>
+      </div>
+
+      {/* Compact Active Section Bar on Mobile (Navigation via Header Hamburger Menu) */}
+      <div className="md:hidden bg-white px-3.5 py-2.5 rounded-2xl shadow-xs border border-slate-200/90 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center text-xs shrink-0">
+            <i className={adminTabMeta[activeTab].icon}></i>
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
+              Portal Admin
+            </p>
+            <p className="font-bold text-slate-800 truncate">{adminTabMeta[activeTab].label}</p>
+          </div>
+        </div>
+        <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200/80 px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
+          <i className="fa-solid fa-bars text-[10px]"></i>
+          <span>Menu di kanan atas</span>
+        </span>
       </div>
 
       {/* TAB 1: DATA SANTRI */}
@@ -1212,8 +1412,8 @@ Maksimal 3-4 kalimat.`;
               <thead className="bg-slate-100 text-slate-700 uppercase font-semibold border-b border-slate-200">
                 <tr>
                   <th className="p-3.5">Nama Guru</th>
-                  <th className="p-3.5">Username Login</th>
-                  <th className="p-3.5">Kata Sandi</th>
+                  <th className="p-3.5">Kode / Username</th>
+                  <th className="p-3.5">Akun Firebase Auth</th>
                   <th className="p-3.5">Mata Pelajaran / Tugas</th>
                   <th className="p-3.5">Alokasi Kelas Mengajar</th>
                   <th className="p-3.5">No. Telp</th>
@@ -1225,20 +1425,19 @@ Maksimal 3-4 kalimat.`;
                   <tr key={g.id} className="hover:bg-slate-50 transition">
                     <td className="p-3.5 font-bold text-slate-800">{g.nama}</td>
                     <td className="p-3.5 font-mono text-blue-700 font-bold">{g.username}</td>
-                    <td className="p-3.5 font-mono text-xs">
-                      <div className="inline-flex items-center space-x-1.5 bg-slate-50 border border-slate-200 px-2 py-1 rounded-lg">
-                        <span className="font-bold text-slate-700 tracking-wider">
-                          {visibleGuruPasswords[g.id] ? g.pass : '••••••••'}
+                    <td className="p-3.5 text-xs">
+                      {g.uid && g.email ? (
+                        <div className="space-y-0.5">
+                          <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <i className="fa-solid fa-circle-check"></i> Terhubung
+                          </span>
+                          <div className="text-[11px] font-mono text-slate-600">{g.email}</div>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                          <i className="fa-solid fa-clock"></i> Belum ditautkan
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => toggleGuruPasswordVisibility(g.id)}
-                          title={visibleGuruPasswords[g.id] ? 'Sembunyikan' : 'Lihat'}
-                          className="text-slate-400 hover:text-blue-700 p-0.5 rounded transition cursor-pointer"
-                        >
-                          <i className={`fa-solid ${visibleGuruPasswords[g.id] ? 'fa-eye-slash' : 'fa-eye'} text-[11px]`}></i>
-                        </button>
-                      </div>
+                      )}
                     </td>
                     <td className="p-3.5">{g.mapel}</td>
                     <td className="p-3.5 max-w-xs">
@@ -1258,23 +1457,31 @@ Maksimal 3-4 kalimat.`;
                       )}
                     </td>
                     <td className="p-3.5 font-mono">{g.telp}</td>
-                    <td className="p-3.5 text-center space-x-2">
+                    <td className="p-3.5 text-center space-x-1.5 whitespace-nowrap">
+                      <button
+                        onClick={() => handleOpenProvisionGuru(g)}
+                        type="button"
+                        className="bg-blue-50 text-blue-700 hover:bg-blue-100 px-2.5 py-1.5 rounded-xl font-semibold text-xs border border-blue-200 transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-user-plus mr-1"></i>
+                        {g.uid ? 'Akun Baru' : 'Buat Akun'}
+                      </button>
                       <button
                         onClick={() => handleOpenEditGuru(g)}
                         type="button"
-                        className="text-blue-600 hover:text-blue-800 font-semibold text-xs cursor-pointer"
+                        className="text-blue-600 hover:text-blue-800 font-semibold text-xs cursor-pointer px-1"
                       >
                         <i className="fa-solid fa-pen mr-1"></i>Edit
                       </button>
                       <button
                         onClick={() => {
-                          onConfirm('Hapus Guru', `Yakin menghapus akun guru ${g.nama}?`, () => {
+                          onConfirm('Hapus Guru', `Yakin menghapus data guru ${g.nama}?`, () => {
                             onDeleteGuru(g.id);
-                            onShowToast('Akun guru telah dihapus.', 'info');
+                            onShowToast('Data guru telah dihapus.', 'info');
                           });
                         }}
                         type="button"
-                        className="text-rose-600 hover:text-rose-800 font-semibold text-xs cursor-pointer"
+                        className="text-rose-600 hover:text-rose-800 font-semibold text-xs cursor-pointer px-1"
                       >
                         <i className="fa-solid fa-trash mr-1"></i>Hapus
                       </button>
@@ -1291,9 +1498,9 @@ Maksimal 3-4 kalimat.`;
       {activeTab === 'wali' && (
         <div className="space-y-4">
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-            <h3 className="text-lg font-bold text-slate-800">Kelola Akun & Reset Password Wali Santri</h3>
+            <h3 className="text-lg font-bold text-slate-800">Tautan Akun Firebase & Kode QR Wali Santri</h3>
             <p className="text-xs text-slate-500">
-              Username Wali Santri menggunakan NIS Santri secara otomatis. Admin dapat mereset kata sandi jika wali lupa.
+              Password tidak lagi disimpan di database. Tautkan email & UID Firebase Authentication agar wali hanya dapat melihat data anaknya sendiri.
             </p>
           </div>
 
@@ -1301,11 +1508,12 @@ Maksimal 3-4 kalimat.`;
             <table className="w-full text-left text-xs text-slate-600">
               <thead className="bg-slate-100 text-slate-700 uppercase font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="p-3.5">NIS (Username)</th>
+                  <th className="p-3.5">NIS</th>
                   <th className="p-3.5">Nama Santri</th>
                   <th className="p-3.5">Nama Wali</th>
                   <th className="p-3.5">Kontak Wali</th>
-                  <th className="p-3.5">Kata Sandi (Privat)</th>
+                  <th className="p-3.5">Status Akun Firebase</th>
+                  <th className="p-3.5">Kode QR Acak</th>
                   <th className="p-3.5 text-center">Aksi</th>
                 </tr>
               </thead>
@@ -1321,29 +1529,54 @@ Maksimal 3-4 kalimat.`;
                     </td>
                     <td className="p-3.5 font-medium">{s.wali}</td>
                     <td className="p-3.5 font-mono">{s.hp}</td>
-                    <td className="p-3.5 font-mono text-xs">
-                      <div className="inline-flex items-center space-x-1.5 bg-slate-50 border border-slate-200 px-2 py-1 rounded-lg">
-                        <span className="font-bold text-slate-700 select-all tracking-wider">
-                          {visibleWaliPasswords[s.id] ? s.passWali : '••••••••'}
+                    <td className="p-3.5 text-xs">
+                      {s.waliUid && s.waliEmail ? (
+                        <div className="space-y-0.5">
+                          <span className="inline-flex items-center gap-1 bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <i className="fa-solid fa-circle-check"></i> Terhubung
+                          </span>
+                          <div className="text-[11px] font-mono text-slate-600">{s.waliEmail}</div>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 rounded-full text-[10px] font-semibold">
+                          <i className="fa-solid fa-clock"></i> Belum ditautkan
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => toggleWaliPasswordVisibility(s.id)}
-                          title={visibleWaliPasswords[s.id] ? 'Sembunyikan Kata Sandi' : 'Lihat Kata Sandi'}
-                          aria-label={visibleWaliPasswords[s.id] ? 'Sembunyikan Kata Sandi' : 'Lihat Kata Sandi'}
-                          className="text-slate-400 hover:text-purple-700 p-0.5 rounded transition cursor-pointer"
-                        >
-                          <i className={`fa-solid ${visibleWaliPasswords[s.id] ? 'fa-eye-slash' : 'fa-eye'} text-[11px]`}></i>
-                        </button>
-                      </div>
+                      )}
                     </td>
-                    <td className="p-3.5 text-center">
+                    <td className="p-3.5 font-mono text-[11px]">
+                      <span className="bg-slate-100 text-slate-700 border border-slate-200 px-2 py-1 rounded-lg font-semibold">
+                        ••••{(s.qrToken || '').slice(-6)}
+                      </span>
+                    </td>
+                    <td className="p-3.5 text-center space-x-1.5 whitespace-nowrap">
+                      <button
+                        onClick={() => handleOpenProvisionWali(s)}
+                        type="button"
+                        className="bg-purple-600 text-white hover:bg-purple-700 px-2.5 py-1.5 rounded-xl font-semibold text-xs transition cursor-pointer"
+                      >
+                        <i className="fa-solid fa-user-plus mr-1"></i>
+                        {s.waliUid ? 'Akun Baru' : 'Buat Akun'}
+                      </button>
                       <button
                         onClick={() => handleOpenResetWali(s)}
                         type="button"
-                        className="bg-purple-50 text-purple-700 hover:bg-purple-100 px-3 py-1.5 rounded-xl font-semibold text-xs border border-purple-200 transition cursor-pointer"
+                        className="bg-purple-50 text-purple-700 hover:bg-purple-100 px-2.5 py-1.5 rounded-xl font-semibold text-xs border border-purple-200 transition cursor-pointer"
                       >
-                        <i className="fa-solid fa-user-pen mr-1"></i>Ubah Akun / Sandi
+                        <i className="fa-solid fa-link mr-1"></i>Tautkan
+                      </button>
+                      <button
+                        onClick={() => {
+                          onConfirm(
+                            'Acak Ulang Kode QR',
+                            `Buat kode QR acak baru untuk ${s.nama}? Kartu QR lama tidak akan berlaku lagi.`,
+                            () => onRegenerateQrToken(s.id)
+                          );
+                        }}
+                        type="button"
+                        className="bg-emerald-50 text-emerald-700 hover:bg-emerald-100 px-2.5 py-1.5 rounded-xl font-semibold text-xs border border-emerald-200 transition cursor-pointer"
+                        title="Rotasi kode QR"
+                      >
+                        <i className="fa-solid fa-rotate mr-1"></i>QR Baru
                       </button>
                     </td>
                   </tr>
@@ -2193,19 +2426,18 @@ Maksimal 3-4 kalimat.`;
         </div>
       )}
 
-      {/* TAB 9: KELOLA AKUN & KATA SANDI ADMIN */}
+      {/* TAB 9: KELOLA HAK AKSES FIREBASE AUTHENTICATION */}
       {activeTab === 'akun_admin' && (
-        <div className="max-w-3xl mx-auto space-y-6">
-          {/* Card Header & Current Status */}
+        <div className="max-w-4xl mx-auto space-y-6">
           <div className="bg-gradient-to-br from-slate-900 via-slate-850 to-emerald-950 text-white p-6 sm:p-7 rounded-3xl shadow-xl border border-slate-700/60 relative overflow-hidden">
             <div className="relative z-10 space-y-3">
               <div className="inline-flex items-center space-x-2 bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider">
                 <i className="fa-solid fa-shield-halved"></i>
-                <span>Keamanan & Hak Akses Tertinggi</span>
+                <span>Firebase Authentication & RBAC</span>
               </div>
-              <h3 className="text-xl sm:text-2xl font-bold">Kelola Username & Kata Sandi Administrator</h3>
-              <p className="text-xs sm:text-sm text-slate-350 max-w-xl leading-relaxed">
-                Anda dapat mengubah nama penanggung jawab, username login, serta memperbarui kata sandi admin secara aman dan mandiri.
+              <h3 className="text-xl sm:text-2xl font-bold">Kelola Hak Akses Peran & Keamanan Database</h3>
+              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+                Login Google hanya khusus untuk Admin Pondok. Akun login Guru dan Wali Santri (Email &amp; Kata Sandi) dibuat oleh Admin melalui tombol <strong>Buat Akun</strong> di tab <strong>Akun Guru</strong> atau <strong>Akun Wali</strong> — tanpa menyimpan password di Firestore.
               </p>
             </div>
             <div className="absolute -right-6 -bottom-8 opacity-10 text-white pointer-events-none select-none">
@@ -2213,204 +2445,275 @@ Maksimal 3-4 kalimat.`;
             </div>
           </div>
 
-          {/* Current Credential Overview Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Nama Administrator:</span>
+              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Admin Aktif:</span>
               <div className="font-bold text-slate-800 text-sm flex items-center space-x-1.5">
-                <i className="fa-solid fa-user text-emerald-700"></i>
-                <span>{adminCredentials.name}</span>
+                <i className="fa-solid fa-user-shield text-emerald-700"></i>
+                <span className="truncate">{currentAdminName}</span>
               </div>
             </div>
 
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Username Login Aktif:</span>
-              <div className="font-mono font-bold text-emerald-800 text-sm flex items-center space-x-1.5">
-                <i className="fa-solid fa-at text-emerald-600"></i>
-                <span>{adminCredentials.username}</span>
+              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Email Terverifikasi:</span>
+              <div className="font-mono font-bold text-emerald-800 text-xs flex items-center space-x-1.5">
+                <i className="fa-solid fa-envelope-circle-check text-emerald-600"></i>
+                <span className="truncate">{currentAdminEmail}</span>
               </div>
             </div>
 
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
-              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Status Keamanan:</span>
-              <div className="font-bold text-emerald-600 text-sm flex items-center space-x-1.5">
-                <i className="fa-solid fa-circle-check"></i>
-                <span>Privat & Terenkripsi</span>
+              <span className="text-[11px] font-semibold text-slate-400 block mb-1">Akun Terdaftar (/users):</span>
+              <div className="font-bold text-slate-800 text-sm flex items-center space-x-1.5">
+                <i className="fa-solid fa-users-gear text-emerald-700"></i>
+                <span>{userProfiles.length} Akun</span>
               </div>
             </div>
           </div>
 
-          {/* Form Ubah Username & Password Admin */}
-          <div className="bg-white p-6 sm:p-7 rounded-3xl border border-slate-200 shadow-xs space-y-5">
-            <div className="border-b border-slate-100 pb-3 flex items-center justify-between">
-              <div>
-                <h4 className="font-bold text-slate-800 text-sm sm:text-base flex items-center gap-2">
-                  <i className="fa-solid fa-key text-emerald-700"></i>
-                  <span>Formulir Perubahan Kredensial Administrator</span>
-                </h4>
-                <p className="text-xs text-slate-500">
-                  Perubahan akan langsung aktif untuk sesi login berikutnya.
-                </p>
-              </div>
+          {/* Assign Role Form */}
+          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+            <div className="border-b border-slate-100 pb-3">
+              <h4 className="font-bold text-slate-800 text-sm sm:text-base flex items-center gap-2">
+                <i className="fa-solid fa-user-plus text-emerald-700"></i>
+                <span>Tautkan UID Manual (Opsional — untuk Admin Tambahan)</span>
+              </h4>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Untuk membuat akun Guru atau Wali baru, cukup klik <strong>Buat Akun</strong> di tab Akun Guru / Akun Wali. Form ini hanya untuk menautkan UID secara manual.
+              </p>
             </div>
 
-            <form onSubmit={handleSaveAdminCredentials} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <form onSubmit={handleSaveRoleBinding} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">Nama Lengkap Penanggung Jawab:</label>
+                  <label className="block font-semibold text-slate-700 mb-1">UID Firebase User:</label>
                   <input
                     type="text"
                     required
-                    value={adminForm.name}
-                    onChange={(e) => setAdminForm({ ...adminForm, name: e.target.value })}
-                    placeholder="Contoh: Administrator Utama / Ustadz Ahmad"
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-800 font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    value={roleForm.uid}
+                    onChange={(e) => setRoleForm({ ...roleForm, uid: e.target.value })}
+                    placeholder="Contoh: AbC123XyZ..."
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
-
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    Username Admin Baru:
-                    <span className="text-rose-500 ml-1">*</span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
-                      <i className="fa-solid fa-user text-xs"></i>
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      value={adminForm.username}
-                      onChange={(e) => setAdminForm({ ...adminForm, username: e.target.value })}
-                      placeholder="Username untuk login admin..."
-                      className="w-full bg-slate-50 border border-slate-300 rounded-xl py-3 pl-9 pr-3 text-slate-800 font-mono font-bold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    Kata Sandi Admin Baru (Kosongkan jika tidak ingin diubah):
-                  </label>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
-                      <i className="fa-solid fa-lock text-xs"></i>
-                    </span>
-                    <input
-                      type={showAdminNewPass ? 'text' : 'password'}
-                      value={adminForm.newPass}
-                      onChange={(e) => setAdminForm({ ...adminForm, newPass: e.target.value })}
-                      placeholder="Minimal 6 karakter..."
-                      className="w-full bg-slate-50 border border-slate-300 rounded-xl py-3 pl-9 pr-10 text-slate-800 font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminNewPass(!showAdminNewPass)}
-                      tabIndex={-1}
-                      className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <i className={`fa-solid ${showAdminNewPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1.5">
-                    Konfirmasi Kata Sandi Baru:
-                  </label>
-                  <div className="relative">
-                    <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-slate-400 pointer-events-none">
-                      <i className="fa-solid fa-lock-open text-xs"></i>
-                    </span>
-                    <input
-                      type={showAdminConfirmPass ? 'text' : 'password'}
-                      value={adminForm.confirmPass}
-                      onChange={(e) => setAdminForm({ ...adminForm, confirmPass: e.target.value })}
-                      placeholder="Ulangi kata sandi baru..."
-                      className="w-full bg-slate-50 border border-slate-300 rounded-xl py-3 pl-9 pr-10 text-slate-800 font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminConfirmPass(!showAdminConfirmPass)}
-                      tabIndex={-1}
-                      className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <i className={`fa-solid ${showAdminConfirmPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Password saat ini untuk verifikasi */}
-              <div className="bg-amber-50/70 border border-amber-200/90 rounded-2xl p-4 space-y-2 mt-2">
-                <label className="block font-bold text-amber-900 text-xs">
-                  <i className="fa-solid fa-shield-halved mr-1.5 text-amber-600"></i>
-                  Verifikasi Keamanan: Masukkan Kata Sandi Saat Ini
-                  <span className="text-rose-500 ml-1">*</span>
-                </label>
-                <div className="relative">
+                  <label className="block font-semibold text-slate-700 mb-1">Email Akun Firebase:</label>
                   <input
-                    type={showAdminCurrentPass ? 'text' : 'password'}
+                    type="email"
                     required
-                    value={adminForm.currentPass}
-                    onChange={(e) => setAdminForm({ ...adminForm, currentPass: e.target.value })}
-                    placeholder="Masukkan kata sandi administrator saat ini..."
-                    className="w-full bg-white border border-amber-300 rounded-xl py-2.5 px-3 pr-10 text-slate-800 font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    value={roleForm.email}
+                    onChange={(e) => setRoleForm({ ...roleForm, email: e.target.value })}
+                    placeholder="pengguna@gmail.com"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowAdminCurrentPass(!showAdminCurrentPass)}
-                    tabIndex={-1}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <i className={`fa-solid ${showAdminCurrentPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                  </button>
                 </div>
-                <p className="text-[11px] text-amber-800/80">
-                  Diperlukan untuk memvalidasi bahwa Anda adalah pemegang hak akses sah sebelum perubahan diterapkan.
-                </p>
               </div>
 
-              <div className="pt-2 flex flex-col sm:flex-row gap-2.5">
-                <button
-                  type="submit"
-                  className="flex-1 bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-3.5 px-4 rounded-xl shadow-md transition flex items-center justify-center space-x-2 cursor-pointer"
-                >
-                  <i className="fa-solid fa-floppy-disk"></i>
-                  <span>Simpan Perubahan Akun & Kata Sandi Admin</span>
-                </button>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nama Tampilan:</label>
+                  <input
+                    type="text"
+                    value={roleForm.displayName}
+                    onChange={(e) => setRoleForm({ ...roleForm, displayName: e.target.value })}
+                    placeholder="Nama guru / wali..."
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
 
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Peran:</label>
+                  <select
+                    value={roleForm.role}
+                    onChange={(e) =>
+                      setRoleForm({ ...roleForm, role: e.target.value as RoleType, guruId: 0, santriId: 0 })
+                    }
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="wali">Wali Santri (Lihat Anaknya Saja)</option>
+                    <option value="guru">Guru (Isi Absensi 1x & Catatan)</option>
+                    <option value="admin">Admin (Kelola Semua Data)</option>
+                  </select>
+                </div>
+
+                {roleForm.role === 'guru' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Pilih Profil Guru:</label>
+                    <select
+                      required
+                      value={roleForm.guruId}
+                      onChange={(e) => setRoleForm({ ...roleForm, guruId: Number(e.target.value) })}
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value={0}>-- Pilih Guru --</option>
+                      {gurus.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.nama} ({g.username})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {roleForm.role === 'wali' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Pilih Santri:</label>
+                    <select
+                      required
+                      value={roleForm.santriId}
+                      onChange={(e) => setRoleForm({ ...roleForm, santriId: Number(e.target.value) })}
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value={0}>-- Pilih Santri --</option>
+                      {santris.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.nis} — {s.nama}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingRole}
+                className="w-full sm:w-auto bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 px-5 rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <i className={`fa-solid ${isSavingRole ? 'fa-spinner animate-spin' : 'fa-floppy-disk'}`}></i>
+                <span>Simpan Hak Akses</span>
+              </button>
+            </form>
+          </div>
+
+          {/* Table of Role Bindings */}
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-x-auto">
+            <div className="p-4 border-b border-slate-100">
+              <h4 className="font-bold text-slate-800 text-sm">Daftar Akun Terdaftar</h4>
+            </div>
+            <table className="w-full text-left text-xs text-slate-600">
+              <thead className="bg-slate-100 text-slate-700 uppercase font-semibold border-b border-slate-200">
+                <tr>
+                  <th className="p-3.5">Email</th>
+                  <th className="p-3.5">Nama</th>
+                  <th className="p-3.5">Peran</th>
+                  <th className="p-3.5">Tautan Data</th>
+                  <th className="p-3.5">UID</th>
+                  <th className="p-3.5 text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {userProfiles.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-slate-400">
+                      Belum ada akun tambahan yang ditautkan di koleksi /users.
+                    </td>
+                  </tr>
+                ) : (
+                  userProfiles.map((p) => {
+                    const linkedLabel =
+                      p.role === 'guru'
+                        ? gurus.find((g) => g.id === p.guruId)?.nama || `Guru #${p.guruId}`
+                        : p.role === 'wali'
+                        ? santris.find((s) => s.id === p.santriId)?.nama || `Santri #${p.santriId}`
+                        : 'Akses Penuh';
+                    return (
+                      <tr key={p.uid} className="hover:bg-slate-50">
+                        <td className="p-3.5 font-mono text-slate-800">{p.email}</td>
+                        <td className="p-3.5 font-semibold text-slate-800">{p.displayName}</td>
+                        <td className="p-3.5 uppercase font-bold text-[10px]">
+                          <span
+                            className={`px-2 py-0.5 rounded-full border ${
+                              p.role === 'admin'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : p.role === 'guru'
+                                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                                : 'bg-purple-50 text-purple-800 border-purple-200'
+                            }`}
+                          >
+                            {p.role}
+                          </span>
+                        </td>
+                        <td className="p-3.5">{linkedLabel}</td>
+                        <td className="p-3.5 font-mono text-[10px] text-slate-500 max-w-[140px] truncate">{p.uid}</td>
+                        <td className="p-3.5 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onConfirm(
+                                'Cabut Akses Akun',
+                                `Hapus hak akses untuk ${p.email}?`,
+                                () => void onDeleteUserProfile(p.uid)
+                              );
+                            }}
+                            className="text-rose-600 hover:text-rose-800 font-semibold cursor-pointer"
+                          >
+                            <i className="fa-solid fa-trash mr-1"></i>Cabut
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Maintenance & Lockdown Notice */}
+          <div className="bg-amber-50 border border-amber-200 rounded-3xl p-5 space-y-3 text-xs text-amber-950">
+            <h4 className="font-bold flex items-center gap-2 text-sm">
+              <i className="fa-solid fa-broom text-amber-700"></i>
+              <span>Pembersihan Password Lama & Kode QR Acak</span>
+            </h4>
+            <p className="text-amber-900/90 leading-relaxed">
+              Jika database sebelumnya sudah berisi data, klik tombol di bawah untuk menghapus field password lama (<code className="font-mono bg-amber-100 px-1 rounded">pass</code>, <code className="font-mono bg-amber-100 px-1 rounded">passWali</code>, <code className="font-mono bg-amber-100 px-1 rounded">settings/adminCredentials</code>) dan mengganti QR santri ke kode acak <code className="font-mono bg-amber-100 px-1 rounded">SPK_...</code>.
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                disabled={isCleaningLegacy}
+                onClick={() => {
+                  onConfirm(
+                    'Bersihkan Password Lama',
+                    'Hapus semua field password lama di Firestore dan buat kode QR acak untuk santri yang belum memilikinya?',
+                    async () => {
+                      setIsCleaningLegacy(true);
+                      try {
+                        await onCleanupLegacyPasswords();
+                      } finally {
+                        setIsCleaningLegacy(false);
+                      }
+                    }
+                  );
+                }}
+                className="bg-amber-700 hover:bg-amber-800 text-white font-bold py-2.5 px-4 rounded-xl transition cursor-pointer flex items-center gap-2 disabled:opacity-60"
+              >
+                <i className={`fa-solid ${isCleaningLegacy ? 'fa-spinner animate-spin' : 'fa-shield-virus'}`}></i>
+                <span>Bersihkan Password Lama dari Firestore</span>
+              </button>
+
+              {onSeedDemoData && santris.length === 0 && gurus.length === 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    onConfirm(
-                      'Reset Akun Admin ke Pengaturan Awal',
-                      'Yakin mengembalikan username admin ke "admin" dan kata sandi ke "admin123"?',
-                      () => {
-                        onUpdateAdminCredentials({
-                          name: 'Administrator Utama',
-                          username: 'admin',
-                          pass: 'admin123',
-                        });
-                        setAdminForm({
-                          name: 'Administrator Utama',
-                          username: 'admin',
-                          currentPass: '',
-                          newPass: '',
-                          confirmPass: '',
-                        });
-                      }
-                    );
+                  disabled={isSeedingDemo}
+                  onClick={async () => {
+                    setIsSeedingDemo(true);
+                    try {
+                      await onSeedDemoData();
+                    } finally {
+                      setIsSeedingDemo(false);
+                    }
                   }}
-                  className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-3.5 px-4 rounded-xl text-xs transition cursor-pointer"
+                  className="bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 px-4 rounded-xl transition cursor-pointer flex items-center gap-2 disabled:opacity-60"
                 >
-                  <i className="fa-solid fa-rotate-left mr-1"></i>
-                  Reset Default
+                  <i className={`fa-solid ${isSeedingDemo ? 'fa-spinner animate-spin' : 'fa-database'}`}></i>
+                  <span>Inisialisasi Data Awal Contoh</span>
                 </button>
-              </div>
-            </form>
+              )}
+            </div>
+            <p className="text-[11px] text-amber-800 pt-1">
+              Darurat jika data asli sudah masuk sebelum migrasi selesai: ubah aturan di Firebase Console menjadi <code className="font-mono bg-amber-100 px-1 rounded">allow read, write: if false;</code> agar database tertutup total sementara waktu.
+            </p>
           </div>
         </div>
       )}
@@ -2645,9 +2948,9 @@ Maksimal 3-4 kalimat.`;
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Username Login:</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Kode / Username Guru:</label>
                   <input
                     type="text"
                     required
@@ -2657,27 +2960,26 @@ Maksimal 3-4 kalimat.`;
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Password Login:</label>
-                  <div className="relative">
-                    <input
-                      type={showGuruPass ? 'text' : 'password'}
-                      required
-                      placeholder="Masukkan kata sandi..."
-                      value={guruForm.pass}
-                      onChange={(e) => setGuruForm({ ...guruForm, pass: e.target.value })}
-                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowGuruPass(!showGuruPass)}
-                      tabIndex={-1}
-                      title={showGuruPass ? 'Sembunyikan' : 'Tampilkan'}
-                      className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      <i className={`fa-solid ${showGuruPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                    </button>
-                  </div>
+                  <label className="block font-semibold text-slate-700 mb-1">Email Login Firebase (Opsional):</label>
+                  <input
+                    type="email"
+                    placeholder="ustadz@gmail.com"
+                    value={guruForm.email}
+                    onChange={(e) => setGuruForm({ ...guruForm, email: e.target.value })}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">UID Firebase Auth (Opsional):</label>
+                <input
+                  type="text"
+                  placeholder="Salin UID dari halaman login guru untuk menghubungkan peran..."
+                  value={guruForm.uid}
+                  onChange={(e) => setGuruForm({ ...guruForm, uid: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
               </div>
 
               <div>
@@ -2834,7 +3136,7 @@ Maksimal 3-4 kalimat.`;
         </div>
       )}
 
-      {/* MODAL KELOLA AKUN & PASSWORD WALI */}
+      {/* MODAL TAUTKAN AKUN FIREBASE WALI */}
       {isResetWaliModalOpen && selectedWaliSantri && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl relative border border-slate-100">
@@ -2846,14 +3148,14 @@ Maksimal 3-4 kalimat.`;
               <i className="fa-solid fa-xmark text-lg"></i>
             </button>
 
-            <h3 className="text-base font-bold text-slate-800 mb-1">Ubah Akun & Kata Sandi Wali</h3>
+            <h3 className="text-base font-bold text-slate-800 mb-1">Tautkan Akun Firebase Wali</h3>
             <p className="text-xs text-slate-500 mb-4">
               Santri: <span className="font-bold text-slate-700">{selectedWaliSantri.nama}</span> ({selectedWaliSantri.kelas}) &bull; Wali: {selectedWaliSantri.wali}
             </p>
 
             <form onSubmit={handleSubmitResetWali} className="space-y-3.5 text-xs">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Username Login Wali (NIS Santri):</label>
+                <label className="block font-semibold text-slate-700 mb-1">NIS Santri:</label>
                 <input
                   type="text"
                   required
@@ -2862,39 +3164,38 @@ Maksimal 3-4 kalimat.`;
                   placeholder="Contoh: 202401"
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono font-bold text-purple-700 focus:outline-none focus:ring-2 focus:ring-purple-500"
                 />
-                <span className="text-[10px] text-slate-400 block mt-1">
-                  NIS santri digunakan sebagai nama pengguna login bagi wali murid.
-                </span>
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Kata Sandi Wali:</label>
-                <div className="relative">
-                  <input
-                    type={showResetWaliPass ? 'text' : 'password'}
-                    required
-                    placeholder="Masukkan kata sandi baru..."
-                    value={newWaliPassword}
-                    onChange={(e) => setNewWaliPassword(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowResetWaliPass(!showResetWaliPass)}
-                    tabIndex={-1}
-                    title={showResetWaliPass ? 'Sembunyikan' : 'Tampilkan'}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <i className={`fa-solid ${showResetWaliPass ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                  </button>
-                </div>
+                <label className="block font-semibold text-slate-700 mb-1">Email Akun Firebase Wali:</label>
+                <input
+                  type="email"
+                  placeholder="wali@gmail.com"
+                  value={editWaliEmail}
+                  onChange={(e) => setEditWaliEmail(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">UID Firebase Wali:</label>
+                <input
+                  type="text"
+                  placeholder="Salin UID dari layar login wali..."
+                  value={editWaliUid}
+                  onChange={(e) => setEditWaliUid(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                />
+                <span className="text-[10px] text-slate-400 block mt-1">
+                  Password dikelola oleh Firebase Authentication dan tidak disimpan di database.
+                </span>
               </div>
 
               <button
                 type="submit"
                 className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-2.5 rounded-xl shadow transition cursor-pointer mt-2"
               >
-                Simpan Akun Wali (Username & Sandi)
+                Simpan Tautan Akun Wali
               </button>
             </form>
           </div>
@@ -3100,6 +3401,153 @@ Maksimal 3-4 kalimat.`;
           </div>
         );
       })()}
+
+      {/* MODAL BUAT AKUN LOGIN FIREBASE AUTH (GURU / WALI) OLEH ADMIN */}
+      {provisionTarget && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl relative border border-slate-100 space-y-4">
+            <button
+              onClick={() => {
+                setProvisionTarget(null);
+                setCreatedCredential(null);
+              }}
+              type="button"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 cursor-pointer"
+              aria-label="Tutup"
+            >
+              <i className="fa-solid fa-xmark text-lg"></i>
+            </button>
+
+            <div>
+              <span
+                className={`inline-flex items-center gap-1.5 text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full mb-2 ${
+                  provisionTarget.role === 'guru'
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : 'bg-purple-50 text-purple-700 border border-purple-200'
+                }`}
+              >
+                <i className="fa-solid fa-shield-halved"></i>
+                <span>Buat Akun {provisionTarget.role === 'guru' ? 'Guru' : 'Wali Santri'}</span>
+              </span>
+              <h3 className="text-base font-bold text-slate-800">{provisionTarget.label}</h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Akun dibuat langsung di Firebase Authentication tanpa mengeluarkan sesi Google Admin dan tanpa menyimpan kata sandi di Firestore.
+              </p>
+            </div>
+
+            {createdCredential ? (
+              <div className="space-y-3.5 text-xs">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2">
+                  <div className="font-bold text-emerald-900 flex items-center gap-1.5">
+                    <i className="fa-solid fa-circle-check text-emerald-600"></i>
+                    <span>Akun Berhasil Dibuat!</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-800">
+                    Salin dan berikan info login ini sekarang. Kata sandi ini <strong>tidak disimpan</strong> di database aplikasi.
+                  </p>
+                  <div className="bg-white border border-emerald-200 rounded-xl p-3 font-mono text-[11px] space-y-1 text-slate-800">
+                    <div>
+                      <span className="text-slate-400">Email:</span> <strong>{createdCredential.email}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-400">Sandi:</span> <strong>{createdCredential.password}</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCreatedCredential()}
+                    className="flex-1 bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <i className="fa-solid fa-copy"></i>
+                    <span>Salin Info Login</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProvisionTarget(null);
+                      setCreatedCredential(null);
+                    }}
+                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2.5 px-4 rounded-xl cursor-pointer"
+                  >
+                    Selesai
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleSubmitProvision(e)} className="space-y-3.5 text-xs">
+                {provisionError && (
+                  <div className="bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-2.5 text-[11px] leading-relaxed">
+                    <i className="fa-solid fa-circle-exclamation mr-1.5"></i>
+                    {provisionError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Email Login:</label>
+                  <input
+                    type="email"
+                    required
+                    value={provisionEmail}
+                    onChange={(e) => setProvisionEmail(e.target.value)}
+                    placeholder="nama@domain.com"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <span className="text-[10px] text-slate-400 block mt-1">
+                    Gunakan email aktif jika ingin fitur reset kata sandi via email berfungsi.
+                  </span>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-semibold text-slate-700">Kata Sandi Awal:</label>
+                    <button
+                      type="button"
+                      onClick={() => setProvisionPassword(generateTemporaryPassword(10))}
+                      className="text-[10px] font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                    >
+                      <i className="fa-solid fa-rotate mr-1"></i>Acak Ulang
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showProvisionPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={provisionPassword}
+                      onChange={(e) => setProvisionPassword(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowProvisionPassword((p) => !p)}
+                      className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      tabIndex={-1}
+                    >
+                      <i className={`fa-solid ${showProvisionPassword ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isProvisioning}
+                  className={`w-full text-white font-bold py-3 rounded-xl shadow transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60 ${
+                    provisionTarget.role === 'guru'
+                      ? 'bg-blue-600 hover:bg-blue-700'
+                      : 'bg-purple-600 hover:bg-purple-700'
+                  }`}
+                >
+                  {isProvisioning && <i className="fa-solid fa-spinner animate-spin"></i>}
+                  <span>{isProvisioning ? 'Membuat Akun...' : 'Buat Akun Login Sekarang'}</span>
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

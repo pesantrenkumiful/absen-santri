@@ -125,7 +125,7 @@ export const LandingView: React.FC<LandingViewProps> = ({ cms, onSelectRole }) =
               </li>
               <li className="flex items-start">
                 <i className="fa-solid fa-circle-check text-emerald-600 mr-2 mt-0.5 shrink-0 text-[11px]"></i>
-                <span>Kelola Akun Guru & Password Wali Santri</span>
+                <span>Buat & Kelola Akun Login Guru dan Wali Santri</span>
               </li>
               <li className="flex items-start font-semibold text-slate-800">
                 <i className="fa-solid fa-circle-check text-emerald-600 mr-2 mt-0.5 shrink-0 text-[11px]"></i>

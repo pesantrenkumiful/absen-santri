@@ -11,8 +11,10 @@ import {
   SESI_ABSEN_CONFIG,
   ALL_SESI_ABSEN,
   JadwalAbsenConfig,
+  GuruTab,
 } from '../types';
 import { callGeminiService } from '../services/geminiService';
+import { auth, sendResetPassword } from '../firebase';
 import { QrAttendanceScanner } from './QrAttendanceScanner';
 import {
   formatMonthYear,
@@ -47,8 +49,9 @@ interface GuruViewProps {
   messages: ChatMessage[];
   onSendMessage: (santriId: number, text: string) => void;
   onMarkMessagesRead: (santriId: number) => void;
-  onUpdateGuruPassword: (newPass: string) => void;
   onShowToast: (msg: string, type: 'info' | 'success' | 'error' | 'warning') => void;
+  activeTab?: GuruTab;
+  onTabChange?: (tab: GuruTab) => void;
 }
 
 export const GuruView: React.FC<GuruViewProps> = ({
@@ -62,11 +65,16 @@ export const GuruView: React.FC<GuruViewProps> = ({
   messages,
   onSendMessage,
   onMarkMessagesRead,
-  onUpdateGuruPassword,
   onShowToast,
+  activeTab: controlledTab,
+  onTabChange,
 }) => {
-  type GuruTab = 'absen' | 'qr_scan' | 'pelanggaran' | 'chat';
-  const [activeTab, setActiveTab] = useState<GuruTab>('absen');
+  const [internalTab, setInternalTab] = useState<GuruTab>('absen');
+  const activeTab: GuruTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: GuruTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
 
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const todayStr = getLocalTodayStr(nowTick);
@@ -131,10 +139,9 @@ export const GuruView: React.FC<GuruViewProps> = ({
   const [chatInputText, setChatInputText] = useState<string>('');
   const [isDraftingAi, setIsDraftingAi] = useState<boolean>(false);
 
-  // Password Modal
+  // Firebase Auth Account Modal
   const [isPassModalOpen, setIsPassModalOpen] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   // Unread badge for this guru
   const unreadCount = messages.filter(
@@ -359,13 +366,22 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
     }
   };
 
-  const handleSavePassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPassword.trim()) return;
-    onUpdateGuruPassword(newPassword.trim());
-    setIsPassModalOpen(false);
-    setNewPassword('');
-    onShowToast('Password Guru berhasil diperbarui!', 'success');
+  const handleSendPasswordReset = async () => {
+    const email = auth.currentUser?.email;
+    if (!email) {
+      onShowToast('Email akun Firebase tidak ditemukan.', 'error');
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      await sendResetPassword(email);
+      onShowToast(`Tautan reset password dikirim ke ${email}.`, 'success');
+      setIsPassModalOpen(false);
+    } catch {
+      onShowToast('Gagal mengirim email reset password. Akun Google dikelola langsung oleh Google.', 'warning');
+    } finally {
+      setIsSendingReset(false);
+    }
   };
 
   return (
@@ -394,13 +410,13 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
           type="button"
           className="self-start md:self-auto bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer shadow-xs"
         >
-          <i className="fa-solid fa-key"></i>
-          <span>Ubah Password Guru</span>
+          <i className="fa-solid fa-shield-halved"></i>
+          <span>Keamanan Akun</span>
         </button>
       </div>
 
-      {/* Guru Navigation Tabs */}
-      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 flex flex-wrap gap-1.5 text-xs sm:text-sm">
+      {/* Guru Navigation Tabs (Synced with Header Hamburger Menu) */}
+      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 hidden md:flex flex-wrap gap-1.5 text-xs sm:text-sm">
         <button
           onClick={() => setActiveTab('absen')}
           type="button"
@@ -457,6 +473,43 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
             </span>
           )}
         </button>
+      </div>
+
+      {/* Compact Active Section Bar on Mobile (Navigation via Header Hamburger Menu) */}
+      <div className="md:hidden bg-white px-3.5 py-2.5 rounded-2xl shadow-xs border border-slate-200/90 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center text-xs shrink-0">
+            <i
+              className={
+                activeTab === 'absen'
+                  ? 'fa-solid fa-clipboard-user'
+                  : activeTab === 'qr_scan'
+                  ? 'fa-solid fa-qrcode'
+                  : activeTab === 'pelanggaran'
+                  ? 'fa-solid fa-pen-to-square'
+                  : 'fa-solid fa-comments'
+              }
+            ></i>
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
+              Portal Guru
+            </p>
+            <p className="font-bold text-slate-800 truncate">
+              {activeTab === 'absen'
+                ? 'Presensi Harian'
+                : activeTab === 'qr_scan'
+                ? 'Scan Presensi QR (1x)'
+                : activeTab === 'pelanggaran'
+                ? 'Catat Pelanggaran & AI'
+                : 'Pesan Wali'}
+            </p>
+          </div>
+        </div>
+        <span className="text-[10px] font-medium text-blue-700 bg-blue-50 border border-blue-200/80 px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
+          <i className="fa-solid fa-bars text-[10px]"></i>
+          <span>Menu di kanan atas</span>
+        </span>
       </div>
 
       {/* TAB 1: PRESENSI HARIAN SANTRI */}
@@ -1381,10 +1434,10 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
         </div>
       )}
 
-      {/* MODAL UBAH PASSWORD GURU */}
+      {/* MODAL KEAMANAN AKUN FIREBASE AUTH GURU */}
       {isPassModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl relative border border-slate-100">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl relative border border-slate-100 space-y-4">
             <button
               onClick={() => setIsPassModalOpen(false)}
               type="button"
@@ -1393,39 +1446,24 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
               <i className="fa-solid fa-xmark text-lg"></i>
             </button>
 
-            <h3 className="text-base font-bold text-slate-800 mb-4">Ubah Password Akun Guru</h3>
-
-            <form onSubmit={handleSavePassword} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Password Baru:</label>
-                <div className="relative">
-                  <input
-                    type={showNewPassword ? 'text' : 'password'}
-                    required
-                    placeholder="Masukkan password baru..."
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPassword(!showNewPassword)}
-                    tabIndex={-1}
-                    title={showNewPassword ? 'Sembunyikan' : 'Tampilkan'}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <i className={`fa-solid ${showNewPassword ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                  </button>
-                </div>
+            <h3 className="text-base font-bold text-slate-800">Keamanan Akun Guru</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Kata sandi Anda dikelola secara aman oleh <strong>Google / Firebase Authentication</strong> dan tidak lagi disimpan di database aplikasi.
+            </p>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+              <div className="text-[10px] font-semibold text-slate-400 uppercase">Email Login</div>
+              <div className="font-mono font-bold text-slate-800 break-all">
+                {auth.currentUser?.email || '-'}
               </div>
-
-              <button
-                type="submit"
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl shadow transition cursor-pointer"
-              >
-                Perbarui Password Guru
-              </button>
-            </form>
+            </div>
+            <button
+              type="button"
+              disabled={isSendingReset}
+              onClick={handleSendPasswordReset}
+              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl shadow transition cursor-pointer text-xs disabled:opacity-60"
+            >
+              {isSendingReset ? 'Mengirim...' : 'Kirim Email Reset Password'}
+            </button>
           </div>
         </div>
       )}

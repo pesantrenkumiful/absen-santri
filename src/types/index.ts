@@ -40,17 +40,27 @@ export interface Santri {
   jk: Gender;
   wali: string;
   hp: string;
-  passWali: string;
+  qrToken: string; // Kode acak buram (opaque) untuk kartu QR — tidak memuat NIS/nama/ID
+  waliEmail?: string;
+  waliUid?: string;
   foto?: string;
 }
 
 export interface Guru {
   id: number;
   username: string;
-  pass: string;
   nama: string;
   mapel: string;
   telp: string;
+  email?: string;
+  uid?: string;
+  assignedClasses: TingkatKelas[];
+}
+
+export interface GuruDirectoryEntry {
+  id: number;
+  nama: string;
+  mapel: string;
   assignedClasses: TingkatKelas[];
 }
 
@@ -148,6 +158,8 @@ export interface ChatMessage {
   id: number;
   santriId: number;
   senderRole: RoleType;
+  senderUid?: string;
+  senderId?: number; // guruId when senderRole is 'guru', santriId when 'wali', 0 when 'admin'
   recipientRole: RoleType;
   recipientId: number; // guruId or 0 for admin, or santriId for wali
   text: string;
@@ -174,15 +186,42 @@ export interface LandingCMS {
 }
 
 export interface ActiveUser {
+  uid: string;
+  email: string;
   role: RoleType;
   id?: number;
   name: string;
   data?: any;
 }
 
+export interface UserProfile {
+  uid: string;
+  email: string;
+  role: RoleType;
+  displayName: string;
+  guruId?: number;
+  santriId?: number;
+  updatedAt?: unknown;
+}
+
 export interface AdminCredentials {
   username: string;
-  pass: string;
   name: string;
 }
+
+export type AdminTab =
+  | 'santri'
+  | 'cms'
+  | 'guru'
+  | 'wali'
+  | 'pelanggaran'
+  | 'rekap'
+  | 'chat'
+  | 'laporan'
+  | 'akun_admin';
+
+export type GuruTab = 'absen' | 'qr_scan' | 'pelanggaran' | 'chat';
+
+export type WaliTab = 'dashboard' | 'chat' | 'ai';
+
 

@@ -1,26 +1,29 @@
 import React, { useState } from 'react';
 import {
   Santri,
-  Guru,
+  GuruDirectoryEntry,
   AbsensiRecord,
   PelanggaranRecord,
   ChatMessage,
   ALL_SESI_ABSEN,
   SESI_ABSEN_CONFIG,
   SesiAbsen,
+  WaliTab,
 } from '../types';
 import { callGeminiService } from '../services/geminiService';
+import { auth, sendResetPassword } from '../firebase';
 import { formatMonthYear, formatIndonesianDate, getAvailableMonths } from '../utils/dateHelper';
 
 interface WaliViewProps {
   currentSantri: Santri;
-  gurus: Guru[];
+  gurus: GuruDirectoryEntry[];
   absensis: AbsensiRecord[];
   pelanggarans: PelanggaranRecord[];
   messages: ChatMessage[];
   onSendMessage: (recipientRole: 'admin' | 'guru', recipientId: number, text: string) => void;
-  onUpdateWaliPassword: (newPass: string) => void;
   onShowToast: (msg: string, type: 'info' | 'success' | 'error' | 'warning') => void;
+  activeTab?: WaliTab;
+  onTabChange?: (tab: WaliTab) => void;
 }
 
 export const WaliView: React.FC<WaliViewProps> = ({
@@ -30,11 +33,16 @@ export const WaliView: React.FC<WaliViewProps> = ({
   pelanggarans,
   messages,
   onSendMessage,
-  onUpdateWaliPassword,
   onShowToast,
+  activeTab: controlledTab,
+  onTabChange,
 }) => {
-  type WaliTab = 'dashboard' | 'chat' | 'ai';
-  const [activeTab, setActiveTab] = useState<WaliTab>('dashboard');
+  const [internalTab, setInternalTab] = useState<WaliTab>('dashboard');
+  const activeTab: WaliTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: WaliTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
 
   // Recipient selection state for chat
   const [recipient, setRecipient] = useState<{ role: 'admin' | 'guru'; id: number }>({
@@ -53,10 +61,9 @@ export const WaliView: React.FC<WaliViewProps> = ({
   const [aiInputText, setAiInputText] = useState('');
   const [isAiResponding, setIsAiResponding] = useState(false);
 
-  // Password Modal
+  // Firebase Auth Account Modal
   const [isPassModalOpen, setIsPassModalOpen] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   // Monthly Attendance state for Wali
   const [selectedMonth, setSelectedMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
@@ -145,13 +152,22 @@ Berikan konsultasi pengasuhan santri yang sangat menyejukkan hati, berbasis nila
     }
   };
 
-  const handleSavePassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPassword.trim()) return;
-    onUpdateWaliPassword(newPassword.trim());
-    setIsPassModalOpen(false);
-    setNewPassword('');
-    onShowToast('Password Wali Santri berhasil diperbarui!', 'success');
+  const handleSendPasswordReset = async () => {
+    const email = auth.currentUser?.email;
+    if (!email) {
+      onShowToast('Email akun Firebase tidak ditemukan.', 'error');
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      await sendResetPassword(email);
+      onShowToast(`Tautan reset password dikirim ke ${email}.`, 'success');
+      setIsPassModalOpen(false);
+    } catch {
+      onShowToast('Gagal mengirim email reset password. Akun Google dikelola langsung oleh Google.', 'warning');
+    } finally {
+      setIsSendingReset(false);
+    }
   };
 
   return (
@@ -182,13 +198,13 @@ Berikan konsultasi pengasuhan santri yang sangat menyejukkan hati, berbasis nila
           type="button"
           className="self-start md:self-auto bg-white/10 hover:bg-white/20 text-white border border-white/20 px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer shadow-xs"
         >
-          <i className="fa-solid fa-key"></i>
-          <span>Ubah Password Wali</span>
+          <i className="fa-solid fa-shield-halved"></i>
+          <span>Keamanan Akun</span>
         </button>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 flex flex-wrap gap-1.5 text-xs sm:text-sm">
+      {/* Navigation Tabs (Synced with Header Hamburger Menu) */}
+      <div className="bg-white p-1.5 rounded-2xl shadow-xs border border-slate-200/90 hidden md:flex flex-wrap gap-1.5 text-xs sm:text-sm">
         <button
           onClick={() => setActiveTab('dashboard')}
           type="button"
@@ -227,6 +243,39 @@ Berikan konsultasi pengasuhan santri yang sangat menyejukkan hati, berbasis nila
           <i className="fa-solid fa-brain text-xs text-purple-200"></i>
           <span>AI Parenting Islami</span>
         </button>
+      </div>
+
+      {/* Compact Active Section Bar on Mobile (Navigation via Header Hamburger Menu) */}
+      <div className="md:hidden bg-white px-3.5 py-2.5 rounded-2xl shadow-xs border border-slate-200/90 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-7 h-7 rounded-lg bg-purple-100 text-purple-800 flex items-center justify-center text-xs shrink-0">
+            <i
+              className={
+                activeTab === 'dashboard'
+                  ? 'fa-solid fa-chart-pie'
+                  : activeTab === 'chat'
+                  ? 'fa-solid fa-comments'
+                  : 'fa-solid fa-brain'
+              }
+            ></i>
+          </span>
+          <div className="min-w-0">
+            <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
+              Portal Wali Santri
+            </p>
+            <p className="font-bold text-slate-800 truncate">
+              {activeTab === 'dashboard'
+                ? 'Ringkasan & Kedisiplinan'
+                : activeTab === 'chat'
+                ? 'Chat Ustadz / Admin'
+                : 'AI Parenting Islami'}
+            </p>
+          </div>
+        </div>
+        <span className="text-[10px] font-medium text-purple-700 bg-purple-50 border border-purple-200/80 px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
+          <i className="fa-solid fa-bars text-[10px]"></i>
+          <span>Menu di kanan atas</span>
+        </span>
       </div>
 
       {/* TAB 1: RINGKASAN & KEDISIPLINAN */}
@@ -815,10 +864,10 @@ Berikan konsultasi pengasuhan santri yang sangat menyejukkan hati, berbasis nila
         </div>
       )}
 
-      {/* MODAL UBAH PASSWORD WALI */}
+      {/* MODAL KEAMANAN AKUN FIREBASE AUTH WALI */}
       {isPassModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl relative border border-slate-100">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl relative border border-slate-100 space-y-4">
             <button
               onClick={() => setIsPassModalOpen(false)}
               type="button"
@@ -827,39 +876,24 @@ Berikan konsultasi pengasuhan santri yang sangat menyejukkan hati, berbasis nila
               <i className="fa-solid fa-xmark text-lg"></i>
             </button>
 
-            <h3 className="text-base font-bold text-slate-800 mb-4">Ubah Password Akun Wali</h3>
-
-            <form onSubmit={handleSavePassword} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Password Baru:</label>
-                <div className="relative">
-                  <input
-                    type={showNewPassword ? 'text' : 'password'}
-                    required
-                    placeholder="Masukkan password baru..."
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 pr-10 font-medium focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPassword(!showNewPassword)}
-                    tabIndex={-1}
-                    title={showNewPassword ? 'Sembunyikan' : 'Tampilkan'}
-                    className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <i className={`fa-solid ${showNewPassword ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
-                  </button>
-                </div>
+            <h3 className="text-base font-bold text-slate-800">Keamanan Akun Wali Santri</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Kata sandi Anda dikelola secara aman oleh <strong>Google / Firebase Authentication</strong> dan tidak lagi disimpan di database aplikasi.
+            </p>
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+              <div className="text-[10px] font-semibold text-slate-400 uppercase">Email Login</div>
+              <div className="font-mono font-bold text-slate-800 break-all">
+                {auth.currentUser?.email || '-'}
               </div>
-
-              <button
-                type="submit"
-                className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-2.5 rounded-xl shadow transition cursor-pointer"
-              >
-                Perbarui Password Wali
-              </button>
-            </form>
+            </div>
+            <button
+              type="button"
+              disabled={isSendingReset}
+              onClick={handleSendPasswordReset}
+              className="w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-2.5 rounded-xl shadow transition cursor-pointer text-xs disabled:opacity-60"
+            >
+              {isSendingReset ? 'Mengirim...' : 'Kirim Email Reset Password'}
+            </button>
           </div>
         </div>
       )}

@@ -1,7 +1,9 @@
 /**
  * Gemini AI Integration Service for SIPONDOK
- * Powered by Google Gemini 3.8 Flash via backend server proxy or custom key
+ * Calls protected backend /api/gemini with Firebase Authentication ID token.
+ * No API key is ever transmitted from or exposed in the browser.
  */
+import { auth } from '../firebase';
 
 interface GeminiRequestOptions {
   prompt: string;
@@ -9,63 +11,64 @@ interface GeminiRequestOptions {
 }
 
 export async function callGeminiService(options: GeminiRequestOptions): Promise<string> {
-  const customKey = localStorage.getItem('gemini_api_key') || '';
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Silakan login terlebih dahulu untuk menggunakan fitur Gemini AI.');
+  }
+
+  const prompt = options.prompt.trim().slice(0, 4000);
+  const systemInstruction = options.systemInstruction
+    ? options.systemInstruction.trim().slice(0, 1500)
+    : undefined;
 
   try {
+    const idToken = await user.getIdToken();
     const res = await fetch('/api/gemini', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify({
-        prompt: options.prompt,
-        systemInstruction: options.systemInstruction,
-        userApiKey: customKey || undefined,
+        prompt,
+        systemInstruction,
       }),
     });
 
     if (res.ok) {
       const data = await res.json();
       if (data.text) {
-        return data.text.trim();
+        return String(data.text).trim();
       }
+    }
+
+    if (res.status === 401) {
+      throw new Error('Sesi login tidak valid atau kedaluwarsa. Silakan login kembali.');
+    }
+
+    if (res.status === 429) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(
+        errData.error || 'Terlalu banyak permintaan AI. Harap tunggu sebentar sebelum mencoba lagi.'
+      );
     }
   } catch (err) {
-    console.warn('Backend /api/gemini route unreachable, trying client fallback or simulation...', err);
-  }
-
-  // If custom key exists and direct client call was attempted or server failed:
-  if (customKey) {
-    try {
-      const directUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(customKey)}`;
-      const payload: any = {
-        contents: [{ parts: [{ text: options.prompt }] }],
-      };
-      if (options.systemInstruction) {
-        payload.systemInstruction = { parts: [{ text: options.systemInstruction }] };
-      }
-
-      const res = await fetch(directUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        const result = await res.json();
-        const candText = result.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (candText) return candText.trim();
-      }
-    } catch (e) {
-      console.warn('Direct client call failed, using intelligent fallback response', e);
+    if (
+      err instanceof Error &&
+      (err.message.includes('Silakan login') ||
+        err.message.includes('Sesi login') ||
+        err.message.includes('Terlalu banyak permintaan'))
+    ) {
+      throw err;
     }
+    console.warn('Backend /api/gemini unreachable, using offline contextual response:', err);
   }
 
-  // Intelligent Contextual Fallback for Offline / Unconfigured Environments
-  return generateIntelligentFallback(options.prompt, options.systemInstruction);
+  // Contextual fallback for offline / unconfigured environments
+  return generateIntelligentFallback(prompt);
 }
 
-function generateIntelligentFallback(prompt: string, sys?: string): string {
+function generateIntelligentFallback(prompt: string): string {
   const pLower = prompt.toLowerCase();
 
   // Sanction recommendation
