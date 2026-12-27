@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { RoleType } from '../types';
 import { signInWithGoogle, signInWithEmail, sendResetPassword } from '../firebase';
+import { buildWaUrl } from '../utils/whatsapp';
 
 interface LoginModalProps {
   isOpen: boolean;
   role: RoleType;
+  adminWa?: string;
   onClose: () => void;
   onAuthSuccess: (requestedRole: RoleType) => void;
   onShowToast: (msg: string, type: 'info' | 'success' | 'error' | 'warning') => void;
@@ -13,6 +15,7 @@ interface LoginModalProps {
 export const LoginModal: React.FC<LoginModalProps> = ({
   isOpen,
   role,
+  adminWa,
   onClose,
   onAuthSuccess,
   onShowToast,
@@ -328,6 +331,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 ? 'Jangan masukkan password akun Google asli di sini. Gunakan password khusus aplikasi (aktifkan Email/Password di Firebase Console).'
                 : 'Belum punya akun atau lupa sandi? Hubungi Admin Pondok untuk dibuatkan atau direset.'}
             </p>
+
+            {!isAdminRole && adminWa?.trim() && (
+              <div className="pt-1 text-center">
+                <a
+                  href={buildWaUrl(
+                    adminWa,
+                    `Assalamu'alaikum Admin Pondok, saya memerlukan bantuan akun login ${
+                      role === 'guru' ? 'Guru' : 'Wali Santri'
+                    } di SIPONDOK.`
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 px-3.5 py-2 rounded-xl text-[11px] font-bold transition"
+                >
+                  <i className="fa-brands fa-whatsapp text-sm text-green-600"></i>
+                  <span>Hubungi WA Resmi Admin ({adminWa.trim()})</span>
+                </a>
+              </div>
+            )}
           </form>
         )}
       </div>

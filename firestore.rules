@@ -77,7 +77,7 @@ service cloud.firestore {
       return d.keys().hasOnly([
           'namaPesantren', 'tagline', 'runningBanner', 'heroTitle', 'heroDesc',
           'heroIconClass', 'heroImageUrl', 'visi', 'misi', 'alamat', 'telpWA',
-          'email', 'jadwalAbsen'
+          'waAdmin', 'email', 'jadwalAbsen'
         ])
         && d.namaPesantren is string && d.namaPesantren.size() > 0 && d.namaPesantren.size() <= 160
         && d.heroTitle is string && d.heroTitle.size() > 0 && d.heroTitle.size() <= 200
@@ -90,6 +90,7 @@ service cloud.firestore {
         && optStr(d, 'heroImageUrl', 100000)
         && optStr(d, 'alamat', 400)
         && optStr(d, 'telpWA', 40)
+        && (!('waAdmin' in d) || (d.waAdmin is string && d.waAdmin.size() <= 25 && d.waAdmin.matches('^[+0-9\\s\\-]{0,25}$')))
         && optStr(d, 'email', 160)
         && (!('jadwalAbsen' in d) || d.jadwalAbsen is map);
     }

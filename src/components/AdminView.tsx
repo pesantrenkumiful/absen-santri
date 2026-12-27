@@ -36,10 +36,11 @@ import { PrintableQRCards } from './PrintableQRCards';
 import { MonthlyAttendanceChart } from './MonthlyAttendanceChart';
 import { PhotoUploadModal } from './PhotoUploadModal';
 import { formatMonthYear, formatIndonesianDate, getAvailableMonths, INDONESIAN_MONTHS } from '../utils/dateHelper';
+import { buildWaUrl, isValidSingleWaNumber, normalizeAdminWa } from '../utils/whatsapp';
 
 interface AdminViewProps {
   cms: LandingCMS;
-  onUpdateCMS: (cms: LandingCMS) => void;
+  onUpdateCMS: (cms: LandingCMS) => Promise<boolean>;
   santris: Santri[];
   onAddSantri: (s: Omit<Santri, 'id'>) => void;
   onEditSantri: (s: Santri) => void;
@@ -187,9 +188,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
     label: string;
     displayName: string;
     suggestedEmail: string;
+    phone: string;
   } | null>(null);
   const [provisionEmail, setProvisionEmail] = useState('');
   const [provisionPassword, setProvisionPassword] = useState('');
+  const [provisionPhone, setProvisionPhone] = useState('');
   const [showProvisionPassword, setShowProvisionPassword] = useState(true);
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [provisionError, setProvisionError] = useState('');
@@ -198,6 +201,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
     email: string;
     password: string;
     role: 'guru' | 'wali';
+    phone: string;
   } | null>(null);
 
   // Admin Firebase Auth App-Password Setup State (never stored in Firestore)
@@ -206,12 +210,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [showAdminAppPass, setShowAdminAppPass] = useState(false);
   const [isSettingAdminPass, setIsSettingAdminPass] = useState(false);
 
+  // Centralized Single Admin WhatsApp Number state (synced via Firestore settings/cms)
+  const [adminWaInput, setAdminWaInput] = useState(cms.waAdmin || '');
+  const [isSavingAdminWa, setIsSavingAdminWa] = useState(false);
+
   // CMS Form State
   const [cmsForm, setCmsForm] = useState<LandingCMS>({ ...cms });
   const [isCmsPhotoModalOpen, setIsCmsPhotoModalOpen] = useState(false);
 
   React.useEffect(() => {
     setCmsForm({ ...cms });
+    setAdminWaInput(cms.waAdmin || '');
   }, [cms]);
 
   // Chat State
@@ -234,18 +243,56 @@ export const AdminView: React.FC<AdminViewProps> = ({
   // Unread badge for admin
   const unreadCount = messages.filter((m) => m.recipientRole === 'admin' && !m.readByAdmin).length;
 
-  // Handler for CMS Save
-  const handleSaveCMS = (e: React.FormEvent) => {
+  // Handler for CMS Save (awaits Firestore confirmation so all devices stay in sync)
+  const handleSaveCMS = async (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateCMS(cmsForm);
-    onShowToast('Tampilan Depan (CMS) Berhasil Disimpan & Sinkron Real-Time!', 'success');
+    const cleanedWa = normalizeAdminWa(cmsForm.waAdmin || '');
+    if (cleanedWa && !isValidSingleWaNumber(cleanedWa)) {
+      onShowToast('Format Nomor WA Resmi Admin tidak valid. Masukkan 1 nomor saja (contoh: 081234567890).', 'warning');
+      return;
+    }
+    const payload: LandingCMS = { ...cmsForm, waAdmin: cleanedWa };
+    const saved = await onUpdateCMS(payload);
+    if (saved) {
+      onShowToast('Pengaturan & Nomor WA Admin berhasil disimpan ke server dan sinkron di semua perangkat!', 'success');
+    }
+  };
+
+  // Dedicated handler to save the single centralized Admin WA number from Akun Admin tab
+  const handleSaveAdminWa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedWa = normalizeAdminWa(adminWaInput);
+    if (cleanedWa && !isValidSingleWaNumber(cleanedWa)) {
+      onShowToast('Masukkan 1 nomor WhatsApp yang valid (8–15 digit, contoh: 081234567890).', 'warning');
+      return;
+    }
+    setIsSavingAdminWa(true);
+    try {
+      const updatedCms: LandingCMS = { ...cms, waAdmin: cleanedWa };
+      const saved = await onUpdateCMS(updatedCms);
+      if (saved) {
+        setAdminWaInput(cleanedWa);
+        onShowToast(
+          cleanedWa
+            ? `Nomor WA Resmi Admin (${cleanedWa}) tersimpan & sinkron di semua perangkat!`
+            : 'Nomor WA Resmi Admin dikosongkan dan disinkronkan.',
+          'success'
+        );
+      }
+    } finally {
+      setIsSavingAdminWa(false);
+    }
   };
 
   const handleResetCMS = () => {
-    onConfirm('Reset Tampilan Depan', 'Kembalikan seluruh teks tampilan depan ke setelan bawaan pesantren?', () => {
-      onUpdateCMS({ ...defaultLandingCMS });
-      setCmsForm({ ...defaultLandingCMS });
-      onShowToast('Tampilan CMS telah dikembalikan ke bawaan.', 'info');
+    onConfirm('Reset Tampilan Depan', 'Kembalikan seluruh teks tampilan depan ke setelan bawaan pesantren? (Nomor WA Resmi Admin tetap dipertahankan.)', () => {
+      const nextCms: LandingCMS = { ...defaultLandingCMS, waAdmin: cms.waAdmin || '' };
+      void onUpdateCMS(nextCms).then((saved) => {
+        if (saved) {
+          setCmsForm(nextCms);
+          onShowToast('Tampilan CMS telah dikembalikan ke bawaan.', 'info');
+        }
+      });
     });
   };
 
@@ -385,6 +432,41 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setIsGuruModalOpen(false);
   };
 
+  const buildWaMessage = (params: {
+    role: 'guru' | 'wali';
+    label: string;
+    email: string;
+    password?: string;
+  }): string => {
+    const portalName = params.role === 'guru' ? 'Portal Guru & Ustadz' : 'Portal Wali Santri';
+    const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+    const officialAdminWa = (cms.waAdmin || '').trim();
+    const lines = [
+      `Assalamu'alaikum Warahmatullahi Wabarakatuh,`,
+      ``,
+      `Berikut informasi akun login *${portalName}* ${cms.namaPesantren}:`,
+      `Nama: *${params.label}*`,
+      `Email Login: ${params.email}`,
+    ];
+    if (params.password) {
+      lines.push(`Kata Sandi Baru: ${params.password}`);
+    }
+    if (appUrl) {
+      lines.push(`Link Aplikasi: ${appUrl}`);
+    }
+    if (officialAdminWa) {
+      lines.push(`Kontak Resmi Admin (WA): ${officialAdminWa}`);
+    }
+    lines.push(``);
+    lines.push(
+      params.password
+        ? `Mohon simpan informasi ini dengan baik dan jangan dibagikan kepada pihak lain.`
+        : `Jika lupa kata sandi, silakan gunakan menu "Lupa kata sandi?" atau hubungi Admin Pondok.`
+    );
+    lines.push(`Terima kasih. Wassalamu'alaikum Warahmatullahi Wabarakatuh.`);
+    return lines.join('\n');
+  };
+
   const handleOpenProvisionGuru = (g: Guru) => {
     const slug = (g.username || `guru${g.id}`).toLowerCase().replace(/[^a-z0-9]/g, '');
     const suggested = g.email || `${slug}@sipondok.miful.id`;
@@ -394,9 +476,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       label: `Guru: ${g.nama}`,
       displayName: g.nama,
       suggestedEmail: suggested,
+      phone: g.telp || '',
     });
     setProvisionEmail(suggested);
     setProvisionPassword(generateTemporaryPassword(10));
+    setProvisionPhone(g.telp || '');
     setShowProvisionPassword(true);
     setProvisionError('');
     setCreatedCredential(null);
@@ -411,9 +495,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
       label: `Wali dari ${s.nama} (${s.nis})`,
       displayName: `Wali dari ${s.nama}`,
       suggestedEmail: suggested,
+      phone: s.hp || '',
     });
     setProvisionEmail(suggested);
     setProvisionPassword(generateTemporaryPassword(10));
+    setProvisionPhone(s.hp || '');
     setShowProvisionPassword(true);
     setProvisionError('');
     setCreatedCredential(null);
@@ -444,6 +530,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         email: created.email,
         password: cleanPass,
         role: provisionTarget.role,
+        phone: provisionPhone.trim(),
       });
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
@@ -465,7 +552,12 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const handleCopyCreatedCredential = async () => {
     if (!createdCredential) return;
-    const text = `Akun Portal ${createdCredential.role === 'guru' ? 'Guru' : 'Wali Santri'} - SIPONDOK\n${createdCredential.label}\nEmail: ${createdCredential.email}\nKata Sandi: ${createdCredential.password}\n\n(Mohon simpan & jaga kerahasiaan akun ini)`;
+    const text = buildWaMessage({
+      role: createdCredential.role,
+      label: createdCredential.label,
+      email: createdCredential.email,
+      password: createdCredential.password,
+    });
     try {
       await navigator.clipboard.writeText(text);
       onShowToast('Info login disalin! Kirimkan ke yang bersangkutan.', 'success');
@@ -1323,7 +1415,7 @@ Maksimal 3-4 kalimat.`;
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Alamat Lengkap:</label>
                 <input
@@ -1331,16 +1423,6 @@ Maksimal 3-4 kalimat.`;
                   required
                   value={cmsForm.alamat}
                   onChange={(e) => setCmsForm({ ...cmsForm, alamat: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Nomor Telepon / WA:</label>
-                <input
-                  type="text"
-                  required
-                  value={cmsForm.telpWA}
-                  onChange={(e) => setCmsForm({ ...cmsForm, telpWA: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
@@ -1353,6 +1435,35 @@ Maksimal 3-4 kalimat.`;
                   onChange={(e) => setCmsForm({ ...cmsForm, email: e.target.value })}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Nomor Telepon / WA (Tampilan Footer &amp; Laporan):
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={cmsForm.telpWA}
+                  onChange={(e) => setCmsForm({ ...cmsForm, telpWA: e.target.value })}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-emerald-800 mb-1 flex items-center gap-1.5">
+                  <i className="fa-brands fa-whatsapp text-green-600"></i>
+                  <span>Nomor WA Resmi Admin (1 Nomor Terpusat):</span>
+                </label>
+                <input
+                  type="tel"
+                  maxLength={25}
+                  value={cmsForm.waAdmin || ''}
+                  onChange={(e) => setCmsForm({ ...cmsForm, waAdmin: e.target.value })}
+                  placeholder="Contoh: 081234567890"
+                  className="w-full bg-emerald-50/50 border border-emerald-300 rounded-xl p-3 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-green-500"
+                />
+                <span className="text-[10px] text-slate-500 block mt-1">
+                  Otomatis sama di semua perangkat/login (tersinkron dengan tab Akun Admin, Footer, Login, dan pesan WA kredensial).
+                </span>
               </div>
             </div>
 
@@ -1509,6 +1620,25 @@ Maksimal 3-4 kalimat.`;
                         <i className="fa-solid fa-user-plus mr-1"></i>
                         {g.uid ? 'Akun Baru' : 'Buat Akun'}
                       </button>
+                      {g.email && (
+                        <a
+                          href={buildWaUrl(
+                            g.telp,
+                            buildWaMessage({
+                              role: 'guru',
+                              label: g.nama,
+                              email: g.email,
+                            })
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white px-2.5 py-1.5 rounded-xl font-semibold text-xs transition"
+                          title="Kirim info email login ke WhatsApp Guru"
+                        >
+                          <i className="fa-brands fa-whatsapp"></i>
+                          <span>WA</span>
+                        </a>
+                      )}
                       <button
                         onClick={() => handleOpenEditGuru(g)}
                         type="button"
@@ -1600,6 +1730,25 @@ Maksimal 3-4 kalimat.`;
                         <i className="fa-solid fa-user-plus mr-1"></i>
                         {s.waliUid ? 'Akun Baru' : 'Buat Akun'}
                       </button>
+                      {s.waliEmail && (
+                        <a
+                          href={buildWaUrl(
+                            s.hp,
+                            buildWaMessage({
+                              role: 'wali',
+                              label: `Wali dari ${s.nama} (${s.nis})`,
+                              email: s.waliEmail,
+                            })
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 bg-green-600 hover:bg-green-700 text-white px-2.5 py-1.5 rounded-xl font-semibold text-xs transition"
+                          title="Kirim info email login ke WhatsApp Wali"
+                        >
+                          <i className="fa-brands fa-whatsapp"></i>
+                          <span>WA</span>
+                        </a>
+                      )}
                       <button
                         onClick={() => handleOpenResetWali(s)}
                         type="button"
@@ -2512,6 +2661,70 @@ Maksimal 3-4 kalimat.`;
                 <span>{userProfiles.length} Akun</span>
               </div>
             </div>
+          </div>
+
+          {/* Nomor WhatsApp Resmi Admin (1 Nomor Terpusat di Firestore) */}
+          <div className="bg-white p-6 rounded-3xl border border-green-200 shadow-xs space-y-4">
+            <div className="border-b border-slate-100 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-800 text-sm sm:text-base flex items-center gap-2">
+                  <i className="fa-brands fa-whatsapp text-green-600 text-lg"></i>
+                  <span>Nomor WhatsApp Resmi Admin (1 Nomor Terpusat)</span>
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                  Tersimpan terpusat di database cloud. Meskipun Admin, Guru, atau Wali login dari HP/laptop mana saja, <strong>nomor resmi Admin tetap 1 nomor ini</strong> (tampil di Footer, halaman Login Guru/Wali, dan pesan info akun).
+                </p>
+              </div>
+              {cms.waAdmin ? (
+                <span className="self-start sm:self-center inline-flex items-center gap-1.5 bg-green-50 text-green-800 border border-green-200 px-3 py-1 rounded-full text-[11px] font-mono font-bold whitespace-nowrap">
+                  <i className="fa-solid fa-circle-check text-green-600"></i>
+                  <span>{cms.waAdmin}</span>
+                </span>
+              ) : (
+                <span className="self-start sm:self-center inline-flex items-center gap-1.5 bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap">
+                  <i className="fa-solid fa-triangle-exclamation text-amber-600"></i>
+                  <span>Belum Didaftarkan</span>
+                </span>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleSaveAdminWa(e)} className="space-y-3 text-xs">
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="tel"
+                  maxLength={25}
+                  value={adminWaInput}
+                  onChange={(e) => setAdminWaInput(e.target.value)}
+                  placeholder="Contoh: 081234567890"
+                  className="flex-1 bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-green-500"
+                />
+                <button
+                  type="submit"
+                  disabled={isSavingAdminWa}
+                  className="bg-green-600 hover:bg-green-700 text-white font-bold py-2.5 px-5 rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <i className={`fa-solid ${isSavingAdminWa ? 'fa-spinner animate-spin' : 'fa-floppy-disk'}`}></i>
+                  <span>{isSavingAdminWa ? 'Menyimpan...' : 'Simpan 1 Nomor WA Admin'}</span>
+                </button>
+                {cms.waAdmin && (
+                  <a
+                    href={buildWaUrl(
+                      cms.waAdmin,
+                      `Halo Admin ${cms.namaPesantren}, uji koneksi nomor WA resmi berhasil.`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <i className="fa-solid fa-up-right-from-square text-[11px]"></i>
+                    <span>Uji Buka WA</span>
+                  </a>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-500 leading-relaxed">
+                Catatan: Tombol <strong>Kirim ke WhatsApp</strong> membuka aplikasi WhatsApp / WhatsApp Web yang sedang aktif di perangkat Anda. Agar pesan keluar selalu dari nomor resmi ini, pastikan perangkat tersebut login ke nomor WA Admin di atas.
+              </p>
+            </form>
           </div>
 
           {/* Atur Password Login Admin (Firebase Auth — terpisah dari password Google) */}
@@ -3546,7 +3759,7 @@ Maksimal 3-4 kalimat.`;
                     <span>Akun Berhasil Dibuat!</span>
                   </div>
                   <p className="text-[11px] text-emerald-800">
-                    Salin dan berikan info login ini sekarang. Kata sandi ini <strong>tidak disimpan</strong> di database aplikasi.
+                    Langsung kirim email &amp; kata sandi ini ke WhatsApp. Kata sandi ini <strong>tidak disimpan</strong> di database aplikasi.
                   </p>
                   <div className="bg-white border border-emerald-200 rounded-xl p-3 font-mono text-[11px] space-y-1 text-slate-800">
                     <div>
@@ -3558,14 +3771,60 @@ Maksimal 3-4 kalimat.`;
                   </div>
                 </div>
 
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Nomor WhatsApp Tujuan:
+                  </label>
+                  <input
+                    type="tel"
+                    value={createdCredential.phone}
+                    onChange={(e) =>
+                      setCreatedCredential((prev) =>
+                        prev ? { ...prev, phone: e.target.value } : prev
+                      )
+                    }
+                    placeholder="Contoh: 081234567890"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-green-500"
+                  />
+                  {!createdCredential.phone.trim() && (
+                    <span className="text-[10px] text-amber-700 block mt-1">
+                      Nomor kosong — WhatsApp akan membuka daftar kontak untuk Anda pilih.
+                    </span>
+                  )}
+                </div>
+
+                <a
+                  href={buildWaUrl(
+                    createdCredential.phone,
+                    buildWaMessage({
+                      role: createdCredential.role,
+                      label: createdCredential.label,
+                      email: createdCredential.email,
+                      password: createdCredential.password,
+                    })
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 rounded-xl shadow-md transition flex items-center justify-center gap-2 text-xs"
+                >
+                  <i className="fa-brands fa-whatsapp text-base"></i>
+                  <span>Kirim Email &amp; Sandi ke WhatsApp</span>
+                </a>
+
+                {cms.waAdmin && (
+                  <p className="text-[10px] text-slate-500 text-center leading-relaxed">
+                    Kontak resmi Admin di pesan: <strong className="font-mono text-slate-700">{cms.waAdmin}</strong> (tersinkron di semua perangkat).
+                  </p>
+                )}
+
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => void handleCopyCreatedCredential()}
-                    className="flex-1 bg-emerald-800 hover:bg-emerald-900 text-white font-bold py-2.5 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+                    className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold py-2.5 rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
                   >
                     <i className="fa-solid fa-copy"></i>
-                    <span>Salin Info Login</span>
+                    <span>Salin Pesan</span>
                   </button>
                   <button
                     type="button"
@@ -3601,6 +3860,17 @@ Maksimal 3-4 kalimat.`;
                   <span className="text-[10px] text-slate-400 block mt-1">
                     Gunakan email aktif jika ingin fitur reset kata sandi via email berfungsi.
                   </span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nomor WhatsApp Penerima:</label>
+                  <input
+                    type="tel"
+                    value={provisionPhone}
+                    onChange={(e) => setProvisionPhone(e.target.value)}
+                    placeholder="Contoh: 081234567890"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-green-500"
+                  />
                 </div>
 
                 <div>

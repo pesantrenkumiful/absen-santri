@@ -43,6 +43,7 @@ import {
   UserProfile,
 } from './types';
 import { generateRandomQrToken, isOpaqueQrToken } from './utils/qrToken';
+import { normalizeAdminWa } from './utils/whatsapp';
 
 // Initial bootstrapped admin email (verified via Firebase Authentication email_verified == true)
 export const INITIAL_ADMIN_EMAIL = 'pesantrenku.miful@gmail.com';
@@ -257,9 +258,15 @@ export async function deleteUserProfileFromFirestore(uid: string) {
 export async function saveCMSToFirestore(cms: LandingCMS) {
   const path = 'settings/cms';
   try {
-    const cleanCms = Object.fromEntries(
+    const cleanCms: Record<string, unknown> = Object.fromEntries(
       Object.entries(cms).filter(([, value]) => value !== undefined)
     );
+    if (typeof cleanCms.waAdmin === 'string') {
+      cleanCms.waAdmin = normalizeAdminWa(cleanCms.waAdmin);
+    }
+    if (typeof cleanCms.telpWA === 'string') {
+      cleanCms.telpWA = cleanCms.telpWA.trim().slice(0, 40);
+    }
     await setDoc(doc(db, 'settings', 'cms'), cleanCms);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);

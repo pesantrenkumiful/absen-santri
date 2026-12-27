@@ -139,19 +139,18 @@ export default function App() {
     localStorage.setItem('sipondok_cms', JSON.stringify(cms));
   }, [cms]);
 
-  // Public connection check & CMS listener
+  // Public connection check & real-time CMS listener (keeps single Admin WA synced on every device)
   useEffect(() => {
-    let unsubCMS: (() => void) | undefined;
+    const unsubCMS = listenToDocument<LandingCMS>('settings', 'cms', (cloudCms) => {
+      if (cloudCms) {
+        setCms({ ...defaultLandingCMS, ...cloudCms });
+      }
+    });
 
     async function bootPublic() {
       try {
         const connected = await testConnection();
         setIsFirebaseConnected(connected);
-        if (connected) {
-          unsubCMS = listenToDocument<LandingCMS>('settings', 'cms', (cloudCms) => {
-            if (cloudCms) setCms(cloudCms);
-          });
-        }
       } catch (err) {
         console.warn('Firebase public boot note:', err);
       }
@@ -159,7 +158,7 @@ export default function App() {
 
     bootPublic();
     return () => {
-      unsubCMS?.();
+      unsubCMS();
     };
   }, []);
 
@@ -459,12 +458,18 @@ export default function App() {
     }
   };
 
-  // CMS update with Firestore sync (Admin only)
-  const handleUpdateCMS = (newCms: LandingCMS) => {
+  // CMS update with confirmed Firestore sync (Admin only)
+  const handleUpdateCMS = async (newCms: LandingCMS): Promise<boolean> => {
+    const previous = cms;
     setCms(newCms);
-    void saveCMSToFirestore(newCms).catch(() => {
-      showToast('Gagal menyimpan CMS ke Firestore.', 'error');
-    });
+    try {
+      await saveCMSToFirestore(newCms);
+      return true;
+    } catch {
+      setCms(previous);
+      showToast('Gagal menyimpan ke server Firestore. Perubahan dibatalkan agar tetap sinkron.', 'error');
+      return false;
+    }
   };
 
   // Santri Management with Firestore sync (Admin only)
@@ -1079,6 +1084,7 @@ export default function App() {
       <LoginModal
         isOpen={isLoginModalOpen}
         role={loginRole}
+        adminWa={cms.waAdmin}
         onClose={() => setIsLoginModalOpen(false)}
         onAuthSuccess={handleAuthSuccess}
         onShowToast={showToast}

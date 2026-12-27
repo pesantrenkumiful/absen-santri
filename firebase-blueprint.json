@@ -16,6 +16,7 @@
         "misi": { "type": "string" },
         "alamat": { "type": "string" },
         "telpWA": { "type": "string" },
+        "waAdmin": { "type": "string", "maxLength": 25, "pattern": "^[+0-9\\s\\-]{0,25}$" },
         "email": { "type": "string" },
         "jadwalAbsen": { "type": "object" }
       },

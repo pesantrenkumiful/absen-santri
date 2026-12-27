@@ -181,6 +181,7 @@ export interface LandingCMS {
   misi: string;
   alamat: string;
   telpWA: string;
+  waAdmin?: string;
   email: string;
   jadwalAbsen?: JadwalAbsenConfig;
 }
