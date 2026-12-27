@@ -700,6 +700,7 @@ export default function App() {
         currentUser={currentUser}
         isFirebaseConnected={isFirebaseConnected}
         onOpenApiKey={() => setIsApiKeyModalOpen(true)}
+        onSelectRole={handleOpenLogin}
         onLogout={handleLogout}
         onSwitchRole={() => setCurrentUser(null)}
       />
