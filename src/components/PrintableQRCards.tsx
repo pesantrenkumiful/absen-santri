@@ -106,7 +106,7 @@ export const PrintableQRCards: React.FC<PrintableQRCardsProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handlePrint}
               type="button"

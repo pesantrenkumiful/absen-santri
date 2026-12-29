@@ -15,7 +15,7 @@ export const ToastContainer: React.FC<ToastProps> = ({ toasts }) => {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-5 z-50 flex flex-col space-y-2 pointer-events-none">
+    <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-5 sm:right-5 sm:max-w-sm z-50 flex flex-col gap-2 pointer-events-none">
       {toasts.map((t) => {
         let bg = 'bg-slate-900/95 text-white border-slate-700';
         let icon = 'fa-solid fa-circle-info text-blue-400';

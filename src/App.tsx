@@ -900,7 +900,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-800 antialiased font-sans">
+    <div className="min-h-screen w-full flex flex-col bg-slate-50 text-slate-800 antialiased font-sans overflow-x-clip">
       {/* Top Header */}
       <Header
         cms={cms}
@@ -917,7 +917,7 @@ export default function App() {
       />
 
       {/* Main Content Area */}
-      <main className="flex-grow max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+      <main className="flex-grow min-w-0 max-w-7xl w-full mx-auto px-3 py-4 sm:p-6 lg:p-8">
         {!authReady && (
           <div className="min-h-[50vh] flex flex-col items-center justify-center text-slate-500 gap-3">
             <i className="fa-solid fa-spinner animate-spin text-2xl text-emerald-700"></i>

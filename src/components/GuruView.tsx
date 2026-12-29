@@ -717,7 +717,7 @@ Buatkan draf balasan ramah, santun, Islami, dan informatif dari pihak Ustadz Pen
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center space-x-2 w-full sm:w-auto justify-end gap-2">
+                    <div className="flex flex-wrap items-center w-full sm:w-auto justify-start sm:justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setActiveTab('qr_scan')}

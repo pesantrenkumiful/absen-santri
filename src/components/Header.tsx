@@ -230,28 +230,28 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="bg-gradient-to-r from-emerald-950 via-teal-950 to-slate-950 text-white shadow-md sticky top-0 z-30 no-print border-b border-emerald-800/30 backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between gap-2 h-16">
           {/* Brand Logo & Title */}
           <div
-            className="flex items-center space-x-3 cursor-pointer select-none group"
+            className="flex items-center space-x-2.5 sm:space-x-3 cursor-pointer select-none group min-w-0 flex-1"
             onClick={onSwitchRole}
           >
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-white shadow-md font-bold text-xl border border-emerald-300/30 shrink-0 group-hover:scale-105 transition-transform">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-white shadow-md font-bold text-lg sm:text-xl border border-emerald-300/30 shrink-0 group-hover:scale-105 transition-transform">
               <i className="fa-solid fa-kaaba"></i>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-base sm:text-lg tracking-wider text-white">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                <span className="font-extrabold text-sm sm:text-lg tracking-wider text-white shrink-0">
                   SIPONDOK
                 </span>
-                <span className="text-emerald-500/50 hidden sm:inline">|</span>
-                <span className="text-xs sm:text-sm font-semibold text-emerald-100 truncate max-w-[200px] sm:max-w-xs">
+                <span className="text-emerald-500/50 hidden sm:inline shrink-0">|</span>
+                <span className="text-xs sm:text-sm font-semibold text-emerald-100 truncate min-w-0">
                   {cms.namaPesantren}
                 </span>
                 {isFirebaseConnected && (
                   <span
-                    className="inline-flex items-center gap-1 text-[11px] text-emerald-300/90 font-medium ml-1"
+                    className="inline-flex items-center gap-1 text-[11px] text-emerald-300/90 font-medium shrink-0"
                     title="Database Cloud Firestore Aktif & Tersinkronkan"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -261,14 +261,14 @@ export const Header: React.FC<HeaderProps> = ({
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-emerald-200/70 truncate max-w-xs sm:max-w-md font-normal">
+              <p className="text-[10px] sm:text-[11px] text-emerald-200/70 truncate max-w-full font-normal">
                 {cms.tagline}
               </p>
             </div>
           </div>
 
           {/* Controls & Hamburger Menu */}
-          <div className="flex items-center space-x-2 sm:space-x-2.5">
+          <div className="flex items-center space-x-2 sm:space-x-2.5 shrink-0">
             {currentUser && (
               <div className="hidden sm:flex items-center space-x-2 bg-slate-900/60 px-3 py-1.5 rounded-xl border border-emerald-700/30 text-xs">
                 <span className={`w-2 h-2 rounded-full ${portalStatusDot}`}></span>
@@ -303,7 +303,7 @@ export const Header: React.FC<HeaderProps> = ({
               {isMenuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-72 max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md border border-emerald-700/40 shadow-2xl z-50 text-left"
+                  className="absolute right-0 mt-2 w-[min(18rem,calc(100vw-1.5rem))] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl bg-slate-900/95 backdrop-blur-md border border-emerald-700/40 shadow-2xl z-50 text-left"
                 >
                   {currentUser ? (
                     <>

@@ -157,8 +157,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const meta = getRoleMeta();
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-3xl max-w-sm w-full p-6 sm:p-7 shadow-2xl relative border border-slate-100 transition-all">
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-sm w-full max-h-[92vh] overflow-y-auto p-6 sm:p-7 shadow-2xl relative border border-slate-100 transition-all my-auto">
         {/* Close Button */}
         <button
           onClick={onClose}

@@ -1000,11 +1000,11 @@ Maksimal 3-4 kalimat.`;
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
               <select
                 value={filterGender}
                 onChange={(e) => setFilterGender(e.target.value)}
-                className="bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
+                className="w-full sm:w-auto max-w-full bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
               >
                 <option value="ALL">Semua Gender</option>
                 <option value="Santriwan">Santriwan (Putra)</option>
@@ -1014,7 +1014,7 @@ Maksimal 3-4 kalimat.`;
               <select
                 value={filterJalur}
                 onChange={(e) => setFilterJalur(e.target.value as 'ALL' | 'FORMAL' | 'NON_FORMAL')}
-                className="bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
+                className="w-full sm:w-auto max-w-full bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
               >
                 <option value="ALL">Semua Jalur (Formal &amp; Non Formal)</option>
                 <option value="FORMAL">Program Formal (1–3 SMP &amp; 1–3 MA)</option>
@@ -1024,7 +1024,7 @@ Maksimal 3-4 kalimat.`;
               <select
                 value={filterKelas}
                 onChange={(e) => setFilterKelas(e.target.value)}
-                className="bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
+                className="w-full sm:w-auto max-w-full bg-slate-50 border border-slate-300 rounded-xl text-xs py-2 px-3 focus:outline-none font-semibold cursor-pointer"
               >
                 <option value="ALL">Semua Kelas (Formal &amp; Non Formal)</option>
                 <optgroup label="Formal - SMP (Putra)">
